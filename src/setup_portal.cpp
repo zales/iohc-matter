@@ -4,7 +4,9 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <esp_mac.h>
+#include <esp_ota_ops.h>
 #include <esp_random.h>
+#include <esp_task_wdt.h>
 #include "board_config.h"
 #include "iohc_codec.h"
 #include "iohc_store.h"
@@ -20,6 +22,14 @@ static char apPass[16] = "";
 static bool rebootScheduled = false;
 static uint32_t rebootAtMs = 0;
 static StateChangedCb onStateChanged = nullptr;
+
+// Local .bin upload state (active only during POST /api/ota/upload in Setup Mode)
+static const esp_partition_t *webOtaPart = nullptr;
+static esp_ota_handle_t webOtaHandle = 0;
+static bool webOtaActive = false;
+static bool webOtaFailed = false;
+static uint32_t webOtaBytes = 0;
+static char webOtaErr[48] = "";
 
 static String jsonEscStr(const char *s) {
   char buf[160];
@@ -200,7 +210,25 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
 </div>
 
 <div class="card">
-  <h2><span>4. Dokončit &amp; Záloha</span></h2>
+  <h2><span>4. Aktualizace firmwaru (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0</span></h2>
+  <label>URL manifestu (GitHub Releases / vlastní HTTP(S) server)</label>
+  <input id="otaUrl" placeholder="https://example.com/iohc-matter/manifest.json">
+  <div class="row" style="margin-top:8px">
+    <button class="sec" onclick="saveOtaUrl()">Uložit URL</button>
+    <button class="warn" id="btnOtaNet" onclick="startOnlineOta()">Aktualizovat z webu</button>
+  </div>
+  <details style="margin-top:10px">
+    <summary>Nebo nahrát lokální firmware.bin přímo z prohlížeče</summary>
+    <div class="row" style="margin-top:8px">
+      <input type="file" id="otaFile" accept=".bin">
+      <button class="fix" id="btnOtaFile" onclick="uploadOtaBin()">Nahrát .bin</button>
+    </div>
+  </details>
+  <div id="mOta" class="msg"></div>
+</div>
+
+<div class="card">
+  <h2><span>5. Dokončit &amp; Záloha</span></h2>
   <div class="hint">Bridge se restartuje do <b>Matter Bridge módu</b>, připojí se k domácí Wi-Fi a zobrazí <b>Matter QR kód</b> pro Home Assistant / Apple Home. Kdykoli se sem vrátíš podržením <b>PRG 2 s</b> (bez ztráty Matter spárování).</div>
   <button class="ok cta" id="btnFinish" onclick="finishSetup()">Dokončit a spustit Matter Bridge</button>
   <div class="row" style="margin-top:8px">
@@ -255,6 +283,9 @@ async function refresh(){
   $('bDevs').className='badge '+(st.devices.length>0?'b-ok':'b-no');
   $('btnScan').disabled=!st.has_key;
   $('btnPair').disabled=!st.has_key;
+  $('bFw').textContent=st.fw;
+  if(st.ota_url && !$('otaUrl').value) $('otaUrl').value=st.ota_url;
+  $('btnOtaNet').disabled=!(st.has_wifi && (st.ota_url || $('otaUrl').value.trim()));
   if(!editingDst) renderDevs();
   renderSniffed();
 }
@@ -417,6 +448,38 @@ async function testDev(dst,cmd){
   show('mDev',r.ok?`${dst}: ${cmd.toUpperCase()} OK`:`${dst}: bez odpovědi`);
   refresh();
 }
+async function saveOtaUrl(){
+  const url=$('otaUrl').value.trim();
+  const r=await post('/api/ota/url',{url});
+  show('mOta',r.ok?'OTA URL uložena do NVS.':'Neplatná URL (musí začínat http:// nebo https://).');
+  refresh();
+}
+async function startOnlineOta(){
+  const url=$('otaUrl').value.trim();
+  if(url){
+    const s=await post('/api/ota/url',{url});
+    if(!s.ok){show('mOta','Neplatná OTA URL.');return;}
+  }
+  if(!confirm('Bridge se restartuje do OTA módu, stáhne nový firmware z internetu a vrátí se do Matter. Pokračovat?')) return;
+  const r=await post('/api/ota/online',{});
+  show('mOta',r.ok?'Startuji HTTP/HTTPS OTA aktualizaci — sleduj průběh na E-Inku!':'Chybí Wi-Fi nebo OTA URL.');
+}
+async function uploadOtaBin(){
+  const inp=$('otaFile');
+  if(!inp.files || !inp.files.length){show('mOta','Vyber soubor firmware.bin.');return;}
+  $('btnOtaFile').disabled=true;
+  show('mOta','Nahrávám firmware.bin (nevypínej napájení)…');
+  const fd=new FormData();
+  fd.append('firmware',inp.files[0]);
+  try{
+    const resp=await fetch('/api/ota/upload',{method:'POST',body:fd});
+    const r=await resp.json();
+    show('mOta',r.ok?'Firmware nahrán! Bridge se restartuje…':('Chyba: '+(r.err||'upload selhal')));
+  }catch(e){
+    show('mOta','Spojení přerušeno (pravděpodobně restart po nahrání).');
+  }
+  $('btnOtaFile').disabled=false;
+}
 async function finishSetup(){
   if(!st.has_key || !st.devices.length){
     if(!confirm('Ještě nemáš nastavený klíč nebo žádné žaluzie. Přesto spustit Matter?')) return;
@@ -445,9 +508,10 @@ static String buildStateJson() {
   String s;
   s.reserve(1400);
   s += "{\"board\":\""; s += BOARD_NAME;
-  s += "\",\"fw\":\"iohc-matter-2.0\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
+  s += "\",\"fw\":\"iohc-matter-2.0.0\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
   s += "\",\"has_wifi\":"; s += iohc_store::wifiSsid[0] ? "true" : "false";
   s += ",\"wifi_ssid\":\""; s += jsonEscStr(iohc_store::wifiSsid);
+  s += "\",\"ota_url\":\""; s += jsonEscStr(iohc_store::otaManifestUrl);
   s += "\",\"has_key\":"; s += iohc_store::hasSystemKey ? "true" : "false";
   s += ",\"src\":\""; s += iohc_codec::toHexBuf(iohc_store::srcAddr, 3, hex, sizeof(hex));
   s += "\",\"extract_state\":\""; s += iohc_rf::getExtractStateStr();
@@ -728,6 +792,107 @@ bool begin() {
     iohc_rf::enqueueSceneAll(cmd.c_str());
     server->send(200, "application/json", "{\"ok\":true}");
   });
+
+  server->on("/api/ota/url", HTTP_POST, []() {
+    String url = server->arg("url");
+    url.trim();
+    bool ok = iohc_store::saveOtaUrl(url.c_str());
+    server->send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+  });
+
+  server->on("/api/ota/online", HTTP_POST, []() {
+    if (!iohc_store::wifiSsid[0] || !iohc_store::otaManifestUrl[0]) {
+      server->send(200, "application/json", "{\"ok\":false}");
+      return;
+    }
+    iohc_store::setForceSetup(false);
+    iohc_store::setForceOta(true, false);
+    rebootScheduled = true;
+    rebootAtMs = millis() + 500UL;
+    server->send(200, "application/json", "{\"ok\":true}");
+  });
+
+  server->on(
+      "/api/ota/upload", HTTP_POST,
+      []() {
+        bool ok = !webOtaFailed && webOtaBytes >= 65536UL;
+        if (ok) {
+          iohc_store::setForceSetup(false);
+          rebootScheduled = true;
+          rebootAtMs = millis() + 600UL;
+          server->send(200, "application/json", "{\"ok\":true}");
+        } else {
+          char resp[96];
+          snprintf(resp, sizeof(resp), "{\"ok\":false,\"err\":\"%s\"}",
+                   webOtaErr[0] ? webOtaErr : "upload_failed");
+          server->send(200, "application/json", resp);
+        }
+      },
+      []() {
+        HTTPUpload &up = server->upload();
+        if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
+        if (up.status == UPLOAD_FILE_START) {
+          webOtaActive = false;
+          webOtaFailed = false;
+          webOtaBytes = 0;
+          webOtaErr[0] = '\0';
+          webOtaPart = esp_ota_get_next_update_partition(nullptr);
+          if (!webOtaPart) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "no_ota_partition");
+            return;
+          }
+          esp_err_t err = esp_ota_begin(webOtaPart, OTA_WITH_SEQUENTIAL_WRITES, &webOtaHandle);
+          if (err != ESP_OK) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "ota_begin_0x%x", (unsigned)err);
+            return;
+          }
+          webOtaActive = true;
+          Serial.printf("[WEB OTA] Upload started -> '%s'\n", webOtaPart->label);
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+          if (!webOtaActive || webOtaFailed) return;
+          if (webOtaBytes == 0 && up.currentSize > 0 && up.buf[0] != 0xE9) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "invalid_esp32_bin");
+            esp_ota_abort(webOtaHandle);
+            webOtaActive = false;
+            return;
+          }
+          esp_err_t err = esp_ota_write(webOtaHandle, up.buf, up.currentSize);
+          if (err != ESP_OK) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "ota_write_0x%x", (unsigned)err);
+            esp_ota_abort(webOtaHandle);
+            webOtaActive = false;
+            return;
+          }
+          webOtaBytes += up.currentSize;
+        } else if (up.status == UPLOAD_FILE_END) {
+          if (!webOtaActive || webOtaFailed) return;
+          esp_err_t eerr = esp_ota_end(webOtaHandle);
+          webOtaActive = false;
+          if (eerr != ESP_OK) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "ota_end_0x%x", (unsigned)eerr);
+            return;
+          }
+          esp_err_t serr = esp_ota_set_boot_partition(webOtaPart);
+          if (serr != ESP_OK) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "set_boot_0x%x", (unsigned)serr);
+            return;
+          }
+          Serial.printf("[WEB OTA] Flashed %lu B OK -> rebooting!\n", (unsigned long)webOtaBytes);
+        } else if (up.status == UPLOAD_FILE_ABORTED) {
+          if (webOtaActive) {
+            esp_ota_abort(webOtaHandle);
+            webOtaActive = false;
+          }
+          webOtaFailed = true;
+          snprintf(webOtaErr, sizeof(webOtaErr), "aborted");
+        }
+      });
 
   server->on("/api/finish", HTTP_POST, []() {
     iohc_store::setForceSetup(false);

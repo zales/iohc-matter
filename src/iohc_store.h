@@ -37,11 +37,13 @@ extern bool hasSrcAddr;
 
 extern char wifiSsid[33];
 extern char wifiPass[65];
+extern char otaManifestUrl[160];
 
 void loadAll();
 bool saveKeyAndSrc();
 bool saveWifi(const char *ssid, const char *pass);
 void clearWifi();
+bool saveOtaUrl(const char *url);
 bool saveDevices();
 int findDevice(const uint8_t dst[3]);
 bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
@@ -49,6 +51,8 @@ bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
 bool removeDevice(const uint8_t dst[3]);
 bool setForceSetup(bool enable);
 bool consumeForceSetup();
+bool setForceOta(bool enable, bool forceInstall = false);
+bool consumeForceOta(bool &forceInstallOut);
 void generateRandomKeyAndSrc();
 
 }  // namespace iohc_store

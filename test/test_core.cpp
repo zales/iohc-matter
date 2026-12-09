@@ -196,11 +196,45 @@ static void testSomfyWireAndStatus() {
   EXPECT_TRUE(!iohc_codec::isTiltDevType(1));
 }
 
+static void testOtaManifestParser() {
+  const char *validJson =
+      "{\n"
+      "  \"version\": 201,\n"
+      "  \"version_str\": \"iohc-matter-2.0.1\",\n"
+      "  \"url\": \"https://github.com/user/repo/releases/download/v2.0.1/firmware.bin\",\n"
+      "  \"sha256\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\n"
+      "  \"size\": 2048000\n"
+      "}";
+  iohc_codec::OtaManifest m{};
+  EXPECT_TRUE(iohc_codec::parseOtaManifest(validJson, m));
+  EXPECT_EQ(m.version, 201u);
+  EXPECT_EQ(m.size, 2048000u);
+  EXPECT_STREQ(m.versionStr, "iohc-matter-2.0.1");
+  EXPECT_STREQ(m.url, "https://github.com/user/repo/releases/download/v2.0.1/firmware.bin");
+  EXPECT_TRUE(m.hasSha256);
+  EXPECT_EQ(m.sha256[0], 0x01);
+  EXPECT_EQ(m.sha256[31], 0xEF);
+
+  // Reject non-http(s) URL
+  const char *badScheme = "{\"version\":202,\"url\":\"ftp://evil.example/fw.bin\"}";
+  EXPECT_TRUE(!iohc_codec::parseOtaManifest(badScheme, m));
+
+  // Reject missing version / version 0
+  const char *zeroVer = "{\"version\":0,\"url\":\"https://example.com/fw.bin\"}";
+  EXPECT_TRUE(!iohc_codec::parseOtaManifest(zeroVer, m));
+
+  // Bad sha256 length sets hasSha256 = false
+  const char *shortSha = "{\"version\":202,\"url\":\"http://192.168.1.5/fw.bin\",\"sha256\":\"abcd\"}";
+  EXPECT_TRUE(iohc_codec::parseOtaManifest(shortSha, m));
+  EXPECT_TRUE(!m.hasSha256);
+}
+
 int main() {
   testCryptoAndFraming();
   testUtf8AndShortName();
   testHexAndJson();
   testSomfyWireAndStatus();
+  testOtaManifestParser();
   std::printf("Unit tests finished: %d passed, %d failed\n", g_passed, g_failed);
   return (g_failed == 0) ? 0 : 1;
 }

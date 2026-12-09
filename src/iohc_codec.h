@@ -249,4 +249,91 @@ static inline bool parseStatusPayload(uint8_t cmd, const uint8_t *d, uint8_t dle
   return false;
 }
 
+// ============================================================================
+// HTTP/HTTPS OTA manifest.json zero-heap parser
+// Expected JSON fields: "version" (uint32), "version_str" (string),
+// "url" (http:// or https://), "sha256" (64 hex chars), optional "size" (uint32).
+// ============================================================================
+struct OtaManifest {
+  uint32_t version = 0;
+  uint32_t size = 0;
+  char versionStr[32] = "";
+  char url[192] = "";
+  uint8_t sha256[32] = {0};
+  bool hasSha256 = false;
+};
+
+static inline const char *findJsonValue(const char *json, const char *key) {
+  if (!json || !key) return nullptr;
+  char pat[40];
+  int n = snprintf(pat, sizeof(pat), "\"%s\"", key);
+  if (n <= 0 || (size_t)n >= sizeof(pat)) return nullptr;
+  const char *p = json;
+  while ((p = strstr(p, pat)) != nullptr) {
+    const char *q = p + n;
+    while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+    if (*q == ':') {
+      q++;
+      while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+      return q;
+    }
+    p += n;
+  }
+  return nullptr;
+}
+
+static inline bool extractJsonUint32(const char *json, const char *key, uint32_t &out) {
+  const char *v = findJsonValue(json, key);
+  if (!v || *v < '0' || *v > '9') return false;
+  uint64_t acc = 0;
+  while (*v >= '0' && *v <= '9') {
+    acc = acc * 10u + (uint64_t)(*v - '0');
+    if (acc > 0xFFFFFFFFULL) return false;
+    v++;
+  }
+  out = (uint32_t)acc;
+  return true;
+}
+
+static inline bool extractJsonString(const char *json, const char *key, char *out, size_t outSize) {
+  if (!out || outSize == 0) return false;
+  out[0] = '\0';
+  const char *v = findJsonValue(json, key);
+  if (!v || *v != '"') return false;
+  v++;
+  size_t o = 0;
+  while (*v && *v != '"') {
+    char c = *v++;
+    if (c == '\\') {
+      if (!*v) return false;
+      char esc = *v++;
+      if (esc == '"' || esc == '\\' || esc == '/') c = esc;
+      else if (esc == 'n') c = '\n';
+      else if (esc == 'r') c = '\r';
+      else if (esc == 't') c = '\t';
+      else c = esc;
+    }
+    if (o + 1 >= outSize) return false;
+    out[o++] = c;
+  }
+  if (*v != '"') return false;
+  out[o] = '\0';
+  return true;
+}
+
+static inline bool parseOtaManifest(const char *json, OtaManifest &out) {
+  out = OtaManifest{};
+  if (!json) return false;
+  if (!extractJsonUint32(json, "version", out.version) || out.version == 0) return false;
+  if (!extractJsonString(json, "url", out.url, sizeof(out.url))) return false;
+  if (strncmp(out.url, "http://", 7) != 0 && strncmp(out.url, "https://", 8) != 0) return false;
+  (void)extractJsonString(json, "version_str", out.versionStr, sizeof(out.versionStr));
+  (void)extractJsonUint32(json, "size", out.size);
+  char shaHex[72];
+  if (extractJsonString(json, "sha256", shaHex, sizeof(shaHex))) {
+    out.hasSha256 = parseHex(shaHex, out.sha256, 32);
+  }
+  return true;
+}
+
 }  // namespace iohc_codec

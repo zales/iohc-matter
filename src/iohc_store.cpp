@@ -25,6 +25,11 @@ bool hasSrcAddr = false;
 
 char wifiSsid[33] = "";
 char wifiPass[65] = "";
+char otaManifestUrl[160] = "";
+
+#ifndef DEFAULT_OTA_MANIFEST_URL
+#define DEFAULT_OTA_MANIFEST_URL ""
+#endif
 
 void loadAll() {
   Preferences prefs;
@@ -33,6 +38,7 @@ void loadAll() {
   hasSrcAddr = false;
   wifiSsid[0] = '\0';
   wifiPass[0] = '\0';
+  snprintf(otaManifestUrl, sizeof(otaManifestUrl), "%s", DEFAULT_OTA_MANIFEST_URL);
 
   if (!prefs.begin("iohc", true)) return;
 
@@ -55,6 +61,10 @@ void loadAll() {
   if (prefs.isKey("wpass")) {
     prefs.getString("wpass", wifiPass, sizeof(wifiPass));
     wifiPass[sizeof(wifiPass) - 1] = '\0';
+  }
+  if (prefs.isKey("otaurl")) {
+    prefs.getString("otaurl", otaManifestUrl, sizeof(otaManifestUrl));
+    otaManifestUrl[sizeof(otaManifestUrl) - 1] = '\0';
   }
 
   size_t blobLen = prefs.isKey("devs") ? prefs.getBytesLength("devs") : 0;
@@ -119,6 +129,20 @@ void clearWifi() {
   }
   wifiSsid[0] = '\0';
   wifiPass[0] = '\0';
+}
+
+bool saveOtaUrl(const char *url) {
+  if (!url) url = "";
+  size_t len = strlen(url);
+  if (len >= sizeof(otaManifestUrl)) return false;
+  if (len > 0 && strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) return false;
+  Preferences prefs;
+  if (!prefs.begin("iohc", false)) return false;
+  if (len == 0) prefs.remove("otaurl");
+  else prefs.putString("otaurl", url);
+  prefs.end();
+  memcpy(otaManifestUrl, url, len + 1);
+  return true;
 }
 
 bool saveDevices() {
@@ -198,6 +222,30 @@ bool consumeForceSetup() {
     prefs.end();
   }
   return val;
+}
+
+bool setForceOta(bool enable, bool forceInstall) {
+  Preferences prefs;
+  if (!prefs.begin("iohc", false)) return false;
+  uint8_t mode = enable ? (forceInstall ? 2 : 1) : 0;
+  prefs.putUChar("fota", mode);
+  prefs.end();
+  return true;
+}
+
+bool consumeForceOta(bool &forceInstallOut) {
+  forceInstallOut = false;
+  Preferences prefs;
+  uint8_t mode = 0;
+  if (prefs.begin("iohc", false)) {
+    if (prefs.isKey("fota")) {
+      mode = prefs.getUChar("fota", 0);
+      if (mode != 0) prefs.putUChar("fota", 0);
+    }
+    prefs.end();
+  }
+  forceInstallOut = (mode == 2);
+  return mode != 0;
 }
 
 void generateRandomKeyAndSrc() {

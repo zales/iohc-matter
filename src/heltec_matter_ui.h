@@ -34,5 +34,6 @@ void loop();
 void markDirty(bool immediate = false, bool fullRefresh = false);
 bool isReady();
 const char *getPanelName();
+void drawOtaProgress(const char *title, const char *detail, int pct);
 
 }  // namespace heltec_ui

@@ -23,6 +23,7 @@
 #include "setup_portal.h"
 #include "heltec_matter_ui.h"
 #include "matter_ota.h"
+#include "http_ota.h"
 
 static constexpr const char *FW_VERSION = "iohc-matter-2.0.0";
 static constexpr uint32_t FW_VERSION_NUM = 200;
@@ -472,6 +473,7 @@ static void startMatterStack() {
   Matter.begin();
   esp_wifi_set_ps(WIFI_PS_NONE);
   if (Matter.isStackStarted()) {
+    http_ota::confirmRunningImageIfPending();
     matter_ota::startAfterBegin();
     cachedFabricCount = (uint8_t)chip::Server::GetInstance().GetFabricTable().FabricCount();
     refreshMatterOnboardingCache();
@@ -489,14 +491,15 @@ static void startMatterStack() {
 }
 
 static void printStatus() {
-  char srcHex[8], ip[20], escSsid[80];
+  char srcHex[8], ip[20], escSsid[80], escOta[192];
   iohc_codec::toHexBuf(iohc_rf::getSrcAddr(), 3, srcHex, sizeof(srcHex));
   matterGetIpStr(ip, sizeof(ip));
   iohc_codec::jsonEscapeBuf(iohc_store::wifiSsid, escSsid, sizeof(escSsid));
+  iohc_codec::jsonEscapeBuf(iohc_store::otaManifestUrl, escOta, sizeof(escOta));
 
-  Serial.printf("{\"fw\":\"%s\",\"board\":\"%s\",\"panel\":\"%s\",\"mode\":\"%s\",\"has_key\":%s,\"src\":\"%s\",\"devs\":%u,"
+  Serial.printf("{\"fw\":\"%s\",\"fw_ver\":%lu,\"board\":\"%s\",\"panel\":\"%s\",\"mode\":\"%s\",\"has_key\":%s,\"src\":\"%s\",\"devs\":%u,"
                 "\"matter_started\":%s,\"commissioned\":%s,\"connected\":%s,\"fabrics\":%u,\"ip\":\"%s\"",
-                FW_VERSION, BOARD_NAME, heltec_ui::getPanelName(),
+                FW_VERSION, (unsigned long)FW_VERSION_NUM, BOARD_NAME, heltec_ui::getPanelName(),
                 inSetupMode ? "setup" : "matter",
                 iohc_rf::hasKey() ? "true" : "false",
                 srcHex, iohc_rf::getBlindCount(),
@@ -505,8 +508,8 @@ static void printStatus() {
                 matterIsConnected() ? "true" : "false",
                 (unsigned)cachedFabricCount,
                 inSetupMode ? "192.168.4.1" : ip);
-  Serial.printf(",\"manual_code\":\"%s\",\"qr_payload\":\"%s\",\"free_heap\":%u,\"max_block\":%u",
-                cachedManualCode, cachedQrPayload,
+  Serial.printf(",\"manual_code\":\"%s\",\"qr_payload\":\"%s\",\"ota_url\":\"%s\",\"free_heap\":%u,\"max_block\":%u",
+                cachedManualCode, cachedQrPayload, escOta,
                 (unsigned)ESP.getFreeHeap(),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   if (inSetupMode) {
@@ -569,6 +572,26 @@ static void handleSerialLine(char *rawLine) {
     bool ok = matter_ota::triggerImmediateQuery();
     Serial.printf("{\"ok\":%s,\"cmd\":\"ota_query\",\"fw_ver\":%lu}\n",
                   ok ? "true" : "false", (unsigned long)FW_VERSION_NUM);
+    return;
+  }
+  if (strncmp(line, "ota_url ", 8) == 0) {
+    char *url = trimInPlace(line + 8);
+    bool ok = iohc_store::saveOtaUrl(url);
+    char escUrl[192];
+    iohc_codec::jsonEscapeBuf(iohc_store::otaManifestUrl, escUrl, sizeof(escUrl));
+    Serial.printf("{\"ok\":%s,\"cmd\":\"ota_url\",\"url\":\"%s\"}\n", ok ? "true" : "false", escUrl);
+    return;
+  }
+  if (strcmp(line, "ota_update") == 0 || strcmp(line, "ota_force") == 0) {
+    if (!wifiHasCredentials() || !iohc_store::otaManifestUrl[0]) {
+      Serial.println("{\"ok\":false,\"err\":\"missing_wifi_or_ota_url\"}");
+      return;
+    }
+    bool force = (strcmp(line, "ota_force") == 0);
+    iohc_store::setForceOta(true, force);
+    Serial.printf("{\"ok\":true,\"cmd\":\"%s\",\"rebooting\":true}\n", line);
+    delay(200);
+    ESP.restart();
     return;
   }
   if (strcmp(line, "decommission") == 0) {
@@ -749,7 +772,7 @@ static void handleSerialLine(char *rawLine) {
     heltec_ui::markDirty(true, false);
     return;
   }
-  Serial.println("{\"ok\":false,\"help\":\"status | setup | matter | wifi <ssid> <pass> | set_key <32hex> [6hex] | gen_key | extract | scan | pair | devs | add_dev | del_dev | poll | ota_query | decommission | reboot\"}");
+  Serial.println("{\"ok\":false,\"help\":\"status | setup | matter | wifi <ssid> <pass> | set_key <32hex> [6hex] | gen_key | extract | scan | pair | devs | add_dev | del_dev | poll | ota_url <url> | ota_update | ota_force | ota_query | decommission | reboot\"}");
 }
 
 static char serialBuf[196];
@@ -780,8 +803,33 @@ void setup() {
   // 0. Configure 30 s hardware Task Watchdog (supervises loopTask + iohc_rf task)
   configureWatchdog();
 
-  // 1. Load persistent configuration (Wi-Fi, Somfy 2W key/src, dynamic device list)
+  // 1. Load persistent configuration (Wi-Fi, Somfy 2W key/src, OTA URL, dynamic device list)
   iohc_store::loadAll();
+
+  // 1b. Dedicated Lightweight HTTP/HTTPS OTA Mode (~220 KB free DRAM — neither Matter nor Portal loaded!)
+  bool forceOtaInstall = false;
+  if (iohc_store::consumeForceOta(forceOtaInstall) && wifiHasCredentials() && iohc_store::otaManifestUrl[0]) {
+    boardPreRadioInit();
+    heltec_ui::begin();
+    heltec_ui::drawOtaProgress("HTTP/HTTPS OTA", "Pripojuji k Wi-Fi...", 0);
+    startWifiSta();
+    uint32_t wStart = millis();
+    while (!wifiIsConnected() && (millis() - wStart) < 20000UL) {
+      esp_task_wdt_reset();
+      serviceWifiReconnect();
+      delay(50);
+    }
+    if (wifiIsConnected()) {
+      http_ota::runUpdate(iohc_store::otaManifestUrl, FW_VERSION_NUM, forceOtaInstall,
+                          heltec_ui::drawOtaProgress);
+    } else {
+      Serial.println("[HTTP OTA] Wi-Fi connect timeout — returning to Matter mode.");
+      heltec_ui::drawOtaProgress("OTA CHYBA", "Wi-Fi nepripojena", -1);
+    }
+    delay(2500);
+    ESP.restart();
+    return;
+  }
 
   // 2. Start 868 MHz Somfy io-homecontrol radio + dedicated FreeRTOS RF task
   iohc_rf::setStatusCallback(handleBlindRfStatus);

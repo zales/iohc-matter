@@ -726,6 +726,47 @@ bool begin() {
 bool isReady() { return epdReady; }
 const char *getPanelName() { return panelName; }
 
+void drawOtaProgress(const char *title, const char *detail, int pct) {
+  if (!epdReady || !epd) return;
+  if (!hasRenderedOnce || pct < 0 || pct == 100) {
+    epd->fastmodeOff();
+  } else {
+    epd->fastmodeOn();
+  }
+  epd->clearMemory();
+
+  epd->fillRect(0, 0, SCR_W, 18, BLACK);
+  epd->setFont(nullptr);
+  epd->setTextSize(1);
+  epd->setTextColor(WHITE);
+  epd->setCursor(6, 5);
+  epd->print("HTTP/HTTPS OTA");
+  drawRight("v2.0", SCR_W - 6, 5, WHITE);
+
+  drawCentered(title ? title : "AKTUALIZACE FW", SCR_W / 2, 30, BLACK);
+  if (detail && detail[0]) {
+    char dline[34];
+    snprintf(dline, sizeof(dline), "%.32s", detail);
+    drawCentered(dline, SCR_W / 2, 48, BLACK);
+  }
+
+  if (pct >= 0) {
+    int p = (pct > 100) ? 100 : pct;
+    epd->drawRoundRect(20, 68, SCR_W - 40, 16, 3, BLACK);
+    int fw = ((SCR_W - 44) * p) / 100;
+    if (fw > 0) epd->fillRect(22, 70, fw, 12, BLACK);
+    char ptxt[12];
+    snprintf(ptxt, sizeof(ptxt), "%d %%", p);
+    drawCentered(ptxt, SCR_W / 2, 92, BLACK);
+  } else {
+    epd->drawRoundRect(14, 68, SCR_W - 28, 22, 4, BLACK);
+    drawCentered("Navrat do Matter za 3s...", SCR_W / 2, 75, BLACK);
+  }
+
+  epd->update();
+  hasRenderedOnce = true;
+}
+
 static void executeSingleClick() {
   lastInteractionMs = millis();
   if (appIsSetupMode()) {

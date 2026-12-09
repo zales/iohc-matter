@@ -27,8 +27,8 @@
 #include "matter_ota.h"
 #include "http_ota.h"
 
-static constexpr const char *FW_VERSION = "iohc-matter-2.0.0";
-static constexpr uint32_t FW_VERSION_NUM = 200;
+static constexpr const char *FW_VERSION = "iohc-matter-2.0.1";
+static constexpr uint32_t FW_VERSION_NUM = 201;
 static constexpr uint32_t TWDT_TIMEOUT_MS = 30000UL;
 static constexpr const char *TZ_EUROPE_PRAGUE = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr int NIGHTLY_OTA_HOUR = 1;  // 01:00 local time (Europe/Prague)
@@ -516,7 +516,7 @@ static void startMatterStack() {
 
   Matter.setVendorName("Somfy IO");
   Matter.setProductName("IOHC Matter Bridge");
-  Matter.setDeviceName("Zaluzie Bridge");
+  Matter.setDeviceName("Somfy Bridge");
   Matter.setSoftwareVersion(FW_VERSION_NUM);
   Matter.setSoftwareVersionString(FW_VERSION);
 
@@ -702,7 +702,7 @@ static void handleSerialLine(char *rawLine) {
       int ex = iohc_store::findDevice(found[i].dst);
       if (ex < 0) {
         char lbl[32];
-        snprintf(lbl, sizeof(lbl), "Žaluzie %u", (unsigned)(iohc_store::deviceCount + 1));
+        snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
         iohc_store::upsertDevice(found[i].dst, lbl, k);
       } else if (found[i].hasTilt) {
         iohc_store::devices[ex].kind = (uint8_t)iohc_store::CoverKind::VENETIAN_TILT;
@@ -724,7 +724,7 @@ static void handleSerialLine(char *rawLine) {
     bool ok = iohc_rf::pairNewDevice(d);
     if (ok) {
       char lbl[32];
-      snprintf(lbl, sizeof(lbl), "Žaluzie %u", (unsigned)(iohc_store::deviceCount + 1));
+      snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
       auto k = d.hasTilt ? iohc_store::CoverKind::VENETIAN_TILT
                          : iohc_store::CoverKind::ROLLER_LIFT;
       iohc_store::upsertDevice(d.dst, lbl, k);
@@ -774,7 +774,7 @@ static void handleSerialLine(char *rawLine) {
       lbl = trimInPlace(sp2 + 1);
     }
     if (!lbl || !lbl[0]) {
-      snprintf(defaultLbl, sizeof(defaultLbl), "Žaluzie %s", dstHex);
+      snprintf(defaultLbl, sizeof(defaultLbl), "Blind %s", dstHex);
       lbl = defaultLbl;
     }
     auto kind = iohc_store::CoverKind::VENETIAN_TILT;
@@ -887,7 +887,7 @@ void setup() {
   if (iohc_store::consumeForceOta(forceOtaInstall) && wifiHasCredentials() && iohc_store::otaManifestUrl[0]) {
     boardPreRadioInit();
     heltec_ui::begin();
-    heltec_ui::drawOtaProgress("HTTP/HTTPS OTA", "Pripojuji k Wi-Fi...", 0);
+    heltec_ui::drawOtaProgress("HTTP/HTTPS OTA", "Connecting to Wi-Fi...", 0);
     startWifiSta();
     uint32_t wStart = millis();
     while (!wifiIsConnected() && (millis() - wStart) < 20000UL) {
@@ -900,7 +900,7 @@ void setup() {
                           heltec_ui::drawOtaProgress);
     } else {
       Serial.println("[HTTP OTA] Wi-Fi connect timeout — returning to Matter mode.");
-      heltec_ui::drawOtaProgress("OTA CHYBA", "Wi-Fi nepripojena", -1);
+      heltec_ui::drawOtaProgress("OTA ERROR", "Wi-Fi connect timeout", -1);
     }
     delay(2500);
     ESP.restart();

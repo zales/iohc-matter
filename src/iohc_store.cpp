@@ -210,7 +210,7 @@ bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
   } else if (devices[idx].label[0] == '\0') {
     char hex[8];
     iohc_codec::toHexBuf(dst, 3, hex, sizeof(hex));
-    snprintf(devices[idx].label, sizeof(devices[idx].label), "Zaluzie %s", hex);
+    snprintf(devices[idx].label, sizeof(devices[idx].label), "Blind %s", hex);
   }
   if (customShort && customShort[0]) {
     strncpy(devices[idx].shortName, customShort, sizeof(devices[idx].shortName) - 1);

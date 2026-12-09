@@ -48,7 +48,7 @@ static void generateApPassword(char *out, size_t len) {
 }
 
 static const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
-<html lang="cs">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
@@ -112,131 +112,131 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
 <body>
 <div class="top">
   <h1>Somfy Matter Bridge</h1>
-  <div class="ver" id="hdrVer">Načítám…</div>
+  <div class="ver" id="hdrVer">Loading…</div>
 </div>
 
 <div class="kpi">
-  <div class="k"><div class="kl">Domácí Wi-Fi</div><div class="kv"><span class="dot d-no" id="dWifi"></span><span id="kWifi">Chybí</span></div></div>
-  <div class="k"><div class="kl">Somfy 2W klíč</div><div class="kv"><span class="dot d-no" id="dKey"></span><span id="kKey">Chybí</span></div></div>
+  <div class="k"><div class="kl">Home Wi-Fi</div><div class="kv"><span class="dot d-no" id="dWifi"></span><span id="kWifi">Not set</span></div></div>
+  <div class="k"><div class="kl">Somfy 2W Key</div><div class="kv"><span class="dot d-no" id="dKey"></span><span id="kKey">Missing</span></div></div>
   <div class="k"><div class="kl">868 MHz RF</div><div class="kv" id="kRf">TX 0 / RX 0</div></div>
-  <div class="k"><div class="kl">Motory &amp; RAM</div><div class="kv" id="kSys">0 mot. • -- KB</div></div>
+  <div class="k"><div class="kl">Motors &amp; RAM</div><div class="kv" id="kSys">0 dev • -- KB</div></div>
 </div>
 
 <div class="card" id="ctrlCard" style="display:none">
-  <h2><span>Živé ovládání (všechny)</span><span class="badge b-ok" id="bOnline">0/0 online</span></h2>
+  <h2><span>Live Control (All)</span><span class="badge b-ok" id="bOnline">0/0 online</span></h2>
   <div class="scenes">
     <button class="ok" onclick="sceneAll('open')">▲ 100%</button>
-    <button class="sec" onclick="sceneAll('shade')">☀ Stín</button>
+    <button class="sec" onclick="sceneAll('shade')">☀ Shade</button>
     <button class="sec" onclick="sceneAll('close')">▼ 0%</button>
     <button class="warn" onclick="sceneAll('stop')">■ Stop</button>
-    <button class="sec" onclick="sceneAll('poll')">↻ Stav</button>
+    <button class="sec" onclick="sceneAll('poll')">↻ Poll</button>
   </div>
   <div id="mAll" class="msg"></div>
 </div>
 
 <div class="card">
-  <h2><span>1. Domácí Wi-Fi</span><span id="bWifi" class="badge b-no">Nenastaveno</span></h2>
+  <h2><span>1. Home Wi-Fi</span><span id="bWifi" class="badge b-no">Not set</span></h2>
   <div class="row">
-    <button class="sec" onclick="scanWifi()">Naskenovat sítě</button>
+    <button class="sec" onclick="scanWifi()">Scan Networks</button>
   </div>
   <div id="wifiList" class="list"></div>
-  <label>Název sítě (SSID)</label>
-  <input id="wSsid" placeholder="MojeWiFi">
-  <label>Heslo</label>
-  <input id="wPass" type="password" placeholder="Heslo k Wi-Fi">
+  <label>Network Name (SSID)</label>
+  <input id="wSsid" placeholder="MyHomeWiFi">
+  <label>Password</label>
+  <input id="wPass" type="password" placeholder="Wi-Fi password">
   <div class="row" style="margin-top:10px">
-    <button onclick="saveWifi()">Uložit Wi-Fi</button>
+    <button onclick="saveWifi()">Save Wi-Fi</button>
   </div>
   <div id="mWifi" class="msg"></div>
 </div>
 
 <div class="card">
-  <h2><span>2. Somfy io-homecontrol 2W klíč</span><span id="bKey" class="badge b-no">Chybí</span></h2>
+  <h2><span>2. Somfy io-homecontrol 2W Key</span><span id="bKey" class="badge b-no">Missing</span></h2>
   <div class="tabs">
-    <button class="act" onclick="tab(0,this)">Z TaHomy / ovladače</button>
-    <button onclick="tab(1,this)">Nový klíč</button>
-    <button onclick="tab(2,this)">Ručně</button>
+    <button class="act" onclick="tab(0,this)">From TaHoma / Remote</button>
+    <button onclick="tab(1,this)">New Key</button>
+    <button onclick="tab(2,this)">Manual</button>
   </div>
   <div id="p0" class="pane act">
-    <div class="hint">Klikni na <b>Spustit příjem</b> a v aplikaci <b>Somfy TaHoma</b> (nebo na 2W ovladači) spusť <i>Přidat nové io zařízení</i>. Bridge zachytí klíč i adresu hubu automaticky.</div>
+    <div class="hint">Click <b>Start Listening</b>, then start <i>Add new io device</i> in the <b>Somfy TaHoma</b> app (or on a 2W controller). The bridge automatically captures both the system key and hub address.</div>
     <div class="row">
-      <button class="warn" onclick="extractKey('start')">Spustit příjem (2 min)</button>
-      <button class="sec fix" onclick="extractKey('stop')">Zastavit</button>
+      <button class="warn" onclick="extractKey('start')">Start Listening (2 min)</button>
+      <button class="sec fix" onclick="extractKey('stop')">Stop</button>
     </div>
     <div id="mExt" class="msg"></div>
   </div>
   <div id="p1" class="pane">
-    <div class="hint">Nemáš TaHomu? Vygeneruj nový AES-128 klíč a pak spáruj motory tlačítkem <b>Spárovat nový motor</b> v kroku 3.</div>
-    <button class="warn" onclick="genKey()">Vygenerovat náhodný 2W klíč</button>
+    <div class="hint">No TaHoma hub? Generate a fresh AES-128 key and pair motors using <b>Pair New Motor</b> in step 3.</div>
+    <button class="warn" onclick="genKey()">Generate Random 2W Key</button>
   </div>
   <div id="p2" class="pane">
-    <label>2W System Key (32 hex znaků)</label>
+    <label>2W System Key (32 hex chars)</label>
     <input id="kHex" placeholder="0123456789abcdef0123456789abcdef">
-    <label>Adresa hubu / ovladače (6 hex, volitelné)</label>
+    <label>Hub / Controller Address (6 hex, optional)</label>
     <input id="sHex" placeholder="420001">
-    <div class="row" style="margin-top:10px"><button onclick="saveKey()">Uložit klíč</button></div>
+    <div class="row" style="margin-top:10px"><button onclick="saveKey()">Save Key</button></div>
   </div>
   <div id="mKey" class="msg"></div>
 </div>
 
 <div class="card">
-  <h2><span>3. Žaluzie, rolety a motory</span><span id="bDevs" class="badge b-no">0</span></h2>
-  <div class="hint">Najdi všechny již spárované motory jedním klikem, nebo spáruj nový motor (podrž <b>PROG</b> 2 s na ovladači, až motor cukne). Každý motor si pojmenuj a vyzkoušej posuvníky.</div>
+  <h2><span>3. Blinds, Shades &amp; Motors</span><span id="bDevs" class="badge b-no">0</span></h2>
+  <div class="hint">Discover all already-paired motors in one click, or pair a new motor (hold <b>PROG</b> for 2 s on the remote until the motor jogs). Name each motor and test it with the sliders.</div>
   <div class="row">
-    <button id="btnScan" onclick="scanPaired()">Najít spárované (0x2A)</button>
-    <button id="btnPair" class="sec" onclick="pairNew()">Spárovat nový (0x28)</button>
+    <button id="btnScan" onclick="scanPaired()">Find Paired (0x2A)</button>
+    <button id="btnPair" class="sec" onclick="pairNew()">Pair New (0x28)</button>
   </div>
   <div id="mDev" class="msg"></div>
   <div id="devList" class="list"></div>
   <div id="sniffBox" style="display:none;margin-top:12px">
-    <label>Pasivně zachycené motory v okolí (kliknutím přidáš)</label>
+    <label>Passively sniffed motors nearby (click to add)</label>
     <div id="sniffList" class="list"></div>
   </div>
   <details>
-    <summary>+ Přidat zařízení ručně (6hex ID)</summary>
+    <summary>+ Add device manually (6-hex ID)</summary>
     <div class="row" style="margin-top:8px">
-      <input id="mDst" placeholder="ID např. 3b56c0" style="max-width:130px">
-      <input id="mLbl" placeholder="Název např. Žaluzie kuchyň">
+      <input id="mDst" placeholder="ID e.g. 3b56c0" style="max-width:130px">
+      <input id="mLbl" placeholder="Name e.g. Living Room Blind">
     </div>
     <div class="row" style="margin-top:6px">
       <select id="mKind">
-        <option value="0">Venkovní žaluzie (pozice + náklon)</option>
-        <option value="1">Roleta / screen (jen pozice)</option>
-        <option value="2">Markýza (jen pozice)</option>
+        <option value="0">Exterior Venetian Blind (Lift + Tilt)</option>
+        <option value="1">Roller / Screen Shade (Lift only)</option>
+        <option value="2">Awning (Lift only)</option>
       </select>
-      <button class="fix" onclick="addManual()">Přidat</button>
+      <button class="fix" onclick="addManual()">Add</button>
     </div>
   </details>
 </div>
 
 <div class="card">
-  <h2><span>4. Aktualizace firmwaru (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0</span></h2>
-  <label>URL manifestu (GitHub Releases / vlastní HTTP(S) server)</label>
+  <h2><span>4. Firmware Updates (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0.1</span></h2>
+  <label>Manifest URL (GitHub Pages / custom HTTP(S) server)</label>
   <input id="otaUrl" placeholder="https://example.com/iohc-matter/manifest.json">
   <label style="display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--fg);cursor:pointer">
     <input type="checkbox" id="otaAuto" style="width:auto" onchange="saveAutoOta(this.checked)">
-    <span>Automaticky kontrolovat a aktualizovat každý den v 01:00</span>
+    <span>Automatically check and update every night at 01:00</span>
   </label>
   <div class="row" style="margin-top:8px">
-    <button class="sec" onclick="saveOtaUrl()">Uložit URL</button>
-    <button class="warn" id="btnOtaNet" onclick="startOnlineOta()">Aktualizovat z webu</button>
+    <button class="sec" onclick="saveOtaUrl()">Save URL</button>
+    <button class="warn" id="btnOtaNet" onclick="startOnlineOta()">Update from Web</button>
   </div>
   <details style="margin-top:10px">
-    <summary>Nebo nahrát lokální firmware.bin přímo z prohlížeče</summary>
+    <summary>Or upload a local firmware.bin directly from browser</summary>
     <div class="row" style="margin-top:8px">
       <input type="file" id="otaFile" accept=".bin">
-      <button class="fix" id="btnOtaFile" onclick="uploadOtaBin()">Nahrát .bin</button>
+      <button class="fix" id="btnOtaFile" onclick="uploadOtaBin()">Upload .bin</button>
     </div>
   </details>
   <div id="mOta" class="msg"></div>
 </div>
 
 <div class="card">
-  <h2><span>5. Dokončit &amp; Záloha</span></h2>
-  <div class="hint">Bridge se restartuje do <b>Matter Bridge módu</b>, připojí se k domácí Wi-Fi a zobrazí <b>Matter QR kód</b> pro Home Assistant / Apple Home. Kdykoli se sem vrátíš podržením <b>PRG 2 s</b> (bez ztráty Matter spárování).</div>
-  <button class="ok cta" id="btnFinish" onclick="finishSetup()">Dokončit a spustit Matter Bridge</button>
+  <h2><span>5. Finish &amp; Backup</span></h2>
+  <div class="hint">The bridge will reboot into <b>Matter Bridge mode</b>, connect to your home Wi-Fi, and display a <b>Matter QR code</b> for Home Assistant / Apple Home. You can return here anytime by holding <b>PRG for 2 s</b> (Matter pairing is preserved).</div>
+  <button class="ok cta" id="btnFinish" onclick="finishSetup()">Finish &amp; Start Matter Bridge</button>
   <div class="row" style="margin-top:8px">
-    <button class="sec" onclick="window.location='/api/backup'">Stáhnout zálohu JSON</button>
+    <button class="sec" onclick="window.location='/api/backup'">Download JSON Backup</button>
   </div>
   <div id="mFin" class="msg"></div>
 </div>
@@ -260,26 +260,26 @@ async function refresh(){
   st=await r.json();
   $('hdrVer').textContent=`${st.board} • ${st.fw}`;
   $('dWifi').className='dot '+(st.has_wifi?'d-ok':'d-no');
-  $('kWifi').textContent=st.has_wifi?st.wifi_ssid:'Chybí';
-  $('bWifi').textContent=st.has_wifi?st.wifi_ssid:'Chybí';
+  $('kWifi').textContent=st.has_wifi?st.wifi_ssid:'Not set';
+  $('bWifi').textContent=st.has_wifi?st.wifi_ssid:'Not set';
   $('bWifi').className='badge '+(st.has_wifi?'b-ok':'b-no');
   if(st.has_wifi && !$('wSsid').value) $('wSsid').value=st.wifi_ssid;
 
   $('dKey').className='dot '+(st.has_key?'d-ok':'d-no');
-  $('kKey').textContent=st.has_key?('OK ('+st.src+')'):'Chybí';
-  $('bKey').textContent=st.has_key?('OK ('+st.src+')'):'Chybí';
+  $('kKey').textContent=st.has_key?('OK ('+st.src+')'):'Missing';
+  $('bKey').textContent=st.has_key?('OK ('+st.src+')'):'Missing';
   $('bKey').className='badge '+(st.has_key?'b-ok':'b-no');
   if(st.src && !$('sHex').value) $('sHex').value=st.src;
 
   $('kRf').textContent=`TX ${st.tx} / RX ${st.rx}`+(st.last_rssi<-1?` (${Math.round(st.last_rssi)} dBm)`:'');
   const seenCnt=st.devices.filter(d=>d.seen).length;
-  $('kSys').textContent=`${st.devices.length} mot. • ${Math.round(st.free_heap/1024)} KB`;
+  $('kSys').textContent=`${st.devices.length} dev • ${Math.round(st.free_heap/1024)} KB`;
 
   $('ctrlCard').style.display=(st.has_key && st.devices.length>0)?'block':'none';
   $('bOnline').textContent=`${seenCnt}/${st.devices.length} online`;
 
   if(st.extract_state && st.extract_state!=='idle'){
-    const map={waiting:'Čekám na 868 MHz signál z TaHomy / ovladače…',discovered:'Zachycen 0x28, posílám odpověď…',confirmed:'Čekám na přenos klíče…',challenge:'Probíhá AES výměna…',extracted:'Klíč úspěšně převzat a uložen!'};
+    const map={waiting:'Listening on 868 MHz for TaHoma / controller…',discovered:'Received 0x28, sending reply…',confirmed:'Waiting for key transfer…',challenge:'Performing AES challenge…',extracted:'System key captured and saved!'};
     show('mExt',map[st.extract_state]||st.extract_state);
   }
 
@@ -297,28 +297,28 @@ async function refresh(){
 function renderDevs(){
   const box=$('devList'); box.innerHTML='';
   if(!st.devices.length){
-    box.innerHTML='<div class="hint">Zatím žádná zařízení. Použij vyhledání výše nebo pohni žaluzií ovladačem.</div>';
+    box.innerHTML='<div class="hint">No devices yet. Click Find Paired above or move a blind with a remote.</div>';
     return;
   }
   st.devices.forEach((d,i)=>{
     const pos=d.pos>=0?d.pos:0, tilt=d.tilt>=0?d.tilt:0, hasTilt=(d.kind==0);
-    const stBadge=d.moving?'<span class="badge b-mv">JEDE</span>':
-      (d.seen?`<span class="mono">${d.pos>=0?d.pos+'%':'--'}${hasTilt?(' / N:'+ (d.tilt>=0?d.tilt+'%':'--')):''} • ${Math.round(d.rssi)}dBm</span>`:'<span class="mono">neznámý stav</span>');
-    const isAutoName = /^Žaluzie (\d+|[0-9a-f]{6})$/i.test(d.label);
+    const stBadge=d.moving?'<span class="badge b-mv">MOVING</span>':
+      (d.seen?`<span class="mono">${d.pos>=0?d.pos+'%':'--'}${hasTilt?(' / T:'+ (d.tilt>=0?d.tilt+'%':'--')):''} • ${Math.round(d.rssi)}dBm</span>`:'<span class="mono">unknown state</span>');
+    const isAutoName = /^(Blind|Žaluzie) (\d+|[0-9a-f]{6})$/i.test(d.label);
     const el=document.createElement('div'); el.className='item';
     el.innerHTML=`
       <div class="item-top">
-        <div><div class="iname">${esc(d.label)}</div><div class="mono">ID ${esc(d.dst)} • ${hasTilt?'Pozice + náklon':(d.kind==2?'Markýza':'Roleta')}</div></div>
+        <div><div class="iname">${esc(d.label)}</div><div class="mono">ID ${esc(d.dst)} • ${hasTilt?'Lift + Tilt':(d.kind==2?'Awning':'Roller')}</div></div>
         <div>${stBadge}</div>
       </div>
       <div class="bar"><div style="width:${d.pos>=0?d.pos:0}%"></div></div>
       <div class="srow">
-        <span>Pozice</span>
+        <span>Lift</span>
         <input type="range" min="0" max="100" step="5" value="${pos}" oninput="this.nextElementSibling.textContent=this.value+'%'" onchange="setPos('${d.dst}',this.value)">
         <span class="mono">${d.pos>=0?d.pos+'%':'--'}</span>
       </div>
       ${hasTilt?`<div class="srow">
-        <span>Náklon</span>
+        <span>Tilt</span>
         <input type="range" min="0" max="100" step="5" value="${tilt}" oninput="this.nextElementSibling.textContent=this.value+'%'" onchange="setTilt('${d.dst}',this.value)">
         <span class="mono">${d.tilt>=0?d.tilt+'%':'--'}</span>
       </div>`:''}
@@ -329,18 +329,18 @@ function renderDevs(){
         <button class="sec sm" onclick="testDev('${d.dst}','poll')">↻</button>
       </div>
       <details ${isAutoName?'open':''}>
-        <summary>${isAutoName?'Pojmenuj žaluzii (tlačítky ▲ ■ ▼ zjistíš, která to je)':'Upravit název / typ / smazat'}</summary>
+        <summary>${isAutoName?'Name this blind (use ▲ ■ ▼ to identify it)':'Edit name / type / delete'}</summary>
         <div class="row" style="margin-top:6px">
-          <input id="dl_${i}" value="${esc(d.label)}" placeholder="Např. Žaluzie obývák" onfocus="editingDst='${d.dst}'" onblur="editingDst=null">
+          <input id="dl_${i}" value="${esc(d.label)}" placeholder="e.g. Living Room Blind" onfocus="editingDst='${d.dst}'" onblur="editingDst=null">
           <select id="dk_${i}" style="max-width:140px" onfocus="editingDst='${d.dst}'" onblur="editingDst=null">
-            <option value="0"${d.kind==0?' selected':''}>Pozice + náklon</option>
-            <option value="1"${d.kind==1?' selected':''}>Jen pozice</option>
-            <option value="2"${d.kind==2?' selected':''}>Markýza</option>
+            <option value="0"${d.kind==0?' selected':''}>Lift + Tilt</option>
+            <option value="1"${d.kind==1?' selected':''}>Lift only</option>
+            <option value="2"${d.kind==2?' selected':''}>Awning</option>
           </select>
         </div>
         <div class="row" style="margin-top:6px">
-          <button class="sm" onclick="saveDev('${d.dst}',${i})">Uložit název</button>
-          <button class="err sm fix" onclick="delDev('${d.dst}')">Smazat</button>
+          <button class="sm" onclick="saveDev('${d.dst}',${i})">Save Name</button>
+          <button class="err sm fix" onclick="delDev('${d.dst}')">Delete</button>
         </div>
       </details>`;
     box.appendChild(el);
@@ -352,31 +352,31 @@ function renderSniffed(){
   const box=$('sniffList'); box.innerHTML='';
   st.sniffed.forEach(s=>{
     const el=document.createElement('div'); el.className='net';
-    el.innerHTML=`<span class="mono">${esc(s.dst)} (${Math.round(s.rssi)} dBm, ${s.hasTilt?'s náklonem':'bez náklonu'})</span><span>+ Přidat</span>`;
-    el.onclick=async()=>{await post('/api/dev/save',{dst:s.dst,label:'Žaluzie '+s.dst,kind:s.hasTilt?0:1});refresh();};
+    el.innerHTML=`<span class="mono">${esc(s.dst)} (${Math.round(s.rssi)} dBm, ${s.hasTilt?'with tilt':'no tilt'})</span><span>+ Add</span>`;
+    el.onclick=async()=>{await post('/api/dev/save',{dst:s.dst,label:'Blind '+s.dst,kind:s.hasTilt?0:1});refresh();};
     box.appendChild(el);
   });
 }
 async function sceneAll(cmd){
-  show('mAll',`Odesílám příkaz "${cmd}" na všechny žaluzie…`);
+  show('mAll',`Sending "${cmd}" to all blinds…`);
   await post('/api/all',{cmd});
-  show('mAll',`Příkaz "${cmd}" zařazen do fronty.`);
+  show('mAll',`Command "${cmd}" queued.`);
   setTimeout(refresh,1500);
 }
 async function setPos(dst,pos){
-  show('mDev',`Nastavuji pozici ${dst} → ${pos}%…`);
+  show('mDev',`Setting lift ${dst} → ${pos}%…`);
   const r=await post('/api/dev/pos',{dst,pos});
-  show('mDev',r.ok?`${dst}: pozice ${pos}% OK`:`${dst}: bez odpovědi`);
+  show('mDev',r.ok?`${dst}: lift ${pos}% OK`:`${dst}: no response`);
   refresh();
 }
 async function setTilt(dst,tilt){
-  show('mDev',`Nastavuji náklon ${dst} → ${tilt}%…`);
+  show('mDev',`Setting tilt ${dst} → ${tilt}%…`);
   const r=await post('/api/dev/tilt',{dst,tilt});
-  show('mDev',r.ok?`${dst}: náklon ${tilt}% OK`:`${dst}: bez odpovědi`);
+  show('mDev',r.ok?`${dst}: tilt ${tilt}% OK`:`${dst}: no response`);
   refresh();
 }
 async function scanWifi(){
-  show('mWifi','Skenuji okolní Wi-Fi sítě…');
+  show('mWifi','Scanning nearby Wi-Fi networks…');
   const r=await fetch('/api/wifi_scan'); const nets=await r.json();
   const box=$('wifiList'); box.innerHTML='';
   nets.forEach(n=>{
@@ -385,61 +385,61 @@ async function scanWifi(){
     d.onclick=()=>{$('wSsid').value=n.ssid;$('wPass').focus();};
     box.appendChild(d);
   });
-  show('mWifi',`Nalezeno ${nets.length} sítí.`);
+  show('mWifi',`Found ${nets.length} network(s).`);
 }
 async function saveWifi(){
   const ssid=$('wSsid').value.trim(), pass=$('wPass').value;
-  if(!ssid){show('mWifi','Zadej název Wi-Fi sítě.');return;}
+  if(!ssid){show('mWifi','Please enter a Wi-Fi SSID.');return;}
   const r=await post('/api/wifi',{ssid,pass});
-  show('mWifi',r.ok?'Wi-Fi uložena do NVS.':'Chyba uložení.');
+  show('mWifi',r.ok?'Wi-Fi saved to NVS.':'Save failed.');
   refresh();
 }
 async function extractKey(action){
   await post('/api/key/extract',{action});
-  show('mExt',action==='start'?'Čekám na 868 MHz přenos klíče…':'Zastaveno.');
+  show('mExt',action==='start'?'Listening on 868 MHz for key transfer…':'Stopped.');
   refresh();
 }
 async function genKey(){
-  if(!confirm('Vygenerovat nový náhodný 2W klíč? Přepíše stávající klíč.')) return;
+  if(!confirm('Generate a new random 2W key? This will overwrite the current key.')) return;
   const r=await post('/api/key/generate');
-  show('mKey',r.ok?`Vygenerován nový klíč (hub ${r.src}).`:'Chyba.');
+  show('mKey',r.ok?`Generated new key (hub ${r.src}).`:'Error.');
   refresh();
 }
 async function saveKey(){
   const key=$('kHex').value.trim(), src=$('sHex').value.trim();
   const r=await post('/api/key/set',{key,src});
-  show('mKey',r.ok?'Klíč uložen do NVS.':'Neplatný klíč (musí mít 32 hex znaků).');
+  show('mKey',r.ok?'Key saved to NVS.':'Invalid key (must be 32 hex characters).');
   refresh();
 }
 async function scanPaired(){
   $('btnScan').disabled=true;
-  show('mDev','Skenuji 868 MHz (0x2A roll-call, ~4 s)…');
+  show('mDev','Scanning 868 MHz (0x2A roll-call, ~4 s)…');
   const r=await post('/api/scan_paired');
   $('btnScan').disabled=false;
-  show('mDev',r.ok?`Nalezeno spárovaných zařízení: ${r.count}`:'Chyba skenování.');
+  show('mDev',r.ok?`Found ${r.count} paired device(s).`:'Scan failed.');
   refresh();
 }
 async function pairNew(){
   $('btnPair').disabled=true;
-  show('mDev','Hledám motor v párovacím režimu (0x28, ~10 s)… Aktivuj PROG.');
+  show('mDev','Searching for a motor in pairing mode (0x28, ~10 s)… Press PROG.');
   const r=await post('/api/pair_new');
   $('btnPair').disabled=false;
-  show('mDev',r.ok?`Motor ${r.dst} úspěšně spárován!`:'Žádný motor neodpověděl.');
+  show('mDev',r.ok?`Motor ${r.dst} paired successfully!`:'No motor responded.');
   refresh();
 }
 async function saveDev(dst,i){
   const label=$('dl_'+i).value.trim(), kind=$('dk_'+i).value;
   editingDst=null;
   await post('/api/dev/save',{dst,label,kind});
-  show('mDev',`Uloženo: ${label}`);
+  show('mDev',`Saved: ${label}`);
   refresh();
 }
 async function addManual(){
   const dst=$('mDst').value.trim(), label=$('mLbl').value.trim(), kind=$('mKind').value;
   const r=await post('/api/dev/save',{dst,label,kind});
-  if(!r.ok){show('mDev','Neplatná 6hex adresa nebo plný seznam.');return;}
+  if(!r.ok){show('mDev','Invalid 6-hex address or device list full.');return;}
   $('mDst').value=''; $('mLbl').value='';
-  show('mDev','Zařízení přidáno.');
+  show('mDev','Device added.');
   refresh();
 }
 async function delDev(dst){
@@ -448,54 +448,54 @@ async function delDev(dst){
   refresh();
 }
 async function testDev(dst,cmd){
-  show('mDev',`Odesílám ${cmd.toUpperCase()} na ${dst}…`);
+  show('mDev',`Sending ${cmd.toUpperCase()} to ${dst}…`);
   const r=await post('/api/dev/test',{dst,cmd});
-  show('mDev',r.ok?`${dst}: ${cmd.toUpperCase()} OK`:`${dst}: bez odpovědi`);
+  show('mDev',r.ok?`${dst}: ${cmd.toUpperCase()} OK`:`${dst}: no response`);
   refresh();
 }
 async function saveOtaUrl(){
   const url=$('otaUrl').value.trim();
   const r=await post('/api/ota/url',{url});
-  show('mOta',r.ok?'OTA URL uložena do NVS.':'Neplatná URL (musí začínat http:// nebo https://).');
+  show('mOta',r.ok?'OTA URL saved to NVS.':'Invalid URL (must start with http:// or https://).');
   refresh();
 }
 async function saveAutoOta(en){
   const r=await post('/api/ota/auto',{enabled:en?'1':'0'});
-  show('mOta',r.ok?(en?'Noční automatická kontrola (01:00) zapnuta.':'Noční automatická kontrola vypnuta.'):'Chyba uložení.');
+  show('mOta',r.ok?(en?'Nightly automatic update check (01:00) enabled.':'Nightly automatic update check disabled.'):'Save failed.');
 }
 async function startOnlineOta(){
   const url=$('otaUrl').value.trim();
   if(url){
     const s=await post('/api/ota/url',{url});
-    if(!s.ok){show('mOta','Neplatná OTA URL.');return;}
+    if(!s.ok){show('mOta','Invalid OTA URL.');return;}
   }
-  if(!confirm('Bridge se restartuje do OTA módu, stáhne nový firmware z internetu a vrátí se do Matter. Pokračovat?')) return;
+  if(!confirm('The bridge will reboot into OTA mode, download the latest firmware from the web, and return to Matter mode. Continue?')) return;
   const r=await post('/api/ota/online',{});
-  show('mOta',r.ok?'Startuji HTTP/HTTPS OTA aktualizaci — sleduj průběh na E-Inku!':'Chybí Wi-Fi nebo OTA URL.');
+  show('mOta',r.ok?'Starting HTTP/HTTPS OTA update — watch progress on the E-Ink screen!':'Missing Wi-Fi or OTA URL.');
 }
 async function uploadOtaBin(){
   const inp=$('otaFile');
-  if(!inp.files || !inp.files.length){show('mOta','Vyber soubor firmware.bin.');return;}
+  if(!inp.files || !inp.files.length){show('mOta','Please select a firmware.bin file.');return;}
   $('btnOtaFile').disabled=true;
-  show('mOta','Nahrávám firmware.bin (nevypínej napájení)…');
+  show('mOta','Uploading firmware.bin (do not disconnect power)…');
   const fd=new FormData();
   fd.append('firmware',inp.files[0]);
   try{
     const resp=await fetch('/api/ota/upload',{method:'POST',body:fd});
     const r=await resp.json();
-    show('mOta',r.ok?'Firmware nahrán! Bridge se restartuje…':('Chyba: '+(r.err||'upload selhal')));
+    show('mOta',r.ok?'Firmware flashed! Bridge is rebooting…':('Error: '+(r.err||'upload failed')));
   }catch(e){
-    show('mOta','Spojení přerušeno (pravděpodobně restart po nahrání).');
+    show('mOta','Connection closed (likely rebooting after flash).');
   }
   $('btnOtaFile').disabled=false;
 }
 async function finishSetup(){
   if(!st.has_key || !st.devices.length){
-    if(!confirm('Ještě nemáš nastavený klíč nebo žádné žaluzie. Přesto spustit Matter?')) return;
+    if(!confirm('You do not have a system key or any blinds configured yet. Start Matter anyway?')) return;
   }
   const r=await post('/api/finish');
   if(r.ok){
-    show('mFin','Hotovo! Bridge se restartuje do Matter módu — naskenuj Matter QR na displeji.');
+    show('mFin','Done! Rebooting into Matter mode — scan the Matter QR code on the E-Ink display.');
     $('btnFinish').disabled=true;
   }
 }
@@ -517,7 +517,7 @@ static String buildStateJson() {
   String s;
   s.reserve(1400);
   s += "{\"board\":\""; s += BOARD_NAME;
-  s += "\",\"fw\":\"iohc-matter-2.0.0\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
+  s += "\",\"fw\":\"iohc-matter-2.0.1\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
   s += "\",\"has_wifi\":"; s += iohc_store::wifiSsid[0] ? "true" : "false";
   s += ",\"wifi_ssid\":\""; s += jsonEscStr(iohc_store::wifiSsid);
   s += "\",\"ota_url\":\""; s += jsonEscStr(iohc_store::otaManifestUrl);
@@ -564,7 +564,7 @@ static String buildBackupJson() {
   char hex[36];
   String s;
   s.reserve(1024);
-  s += "{\n  \"fw\": \"iohc-matter-2.0\",\n  \"src\": \"";
+  s += "{\n  \"fw\": \"iohc-matter-2.0.1\",\n  \"src\": \"";
   s += iohc_codec::toHexBuf(iohc_store::srcAddr, 3, hex, sizeof(hex));
   s += "\",\n  \"system_key\": \"";
   if (iohc_store::hasSystemKey) s += iohc_codec::toHexBuf(iohc_store::systemKey, 16, hex, sizeof(hex));
@@ -699,7 +699,7 @@ bool begin() {
       int existing = iohc_store::findDevice(found[i].dst);
       if (existing < 0) {
         char lbl[32];
-        snprintf(lbl, sizeof(lbl), "Žaluzie %u", (unsigned)(iohc_store::deviceCount + 1));
+        snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
         iohc_store::upsertDevice(found[i].dst, lbl, kind);
       } else if (found[i].hasTilt && iohc_store::devices[existing].kind != (uint8_t)iohc_store::CoverKind::VENETIAN_TILT) {
         iohc_store::devices[existing].kind = (uint8_t)iohc_store::CoverKind::VENETIAN_TILT;
@@ -723,7 +723,7 @@ bool begin() {
     bool ok = iohc_rf::pairNewDevice(d);
     if (ok) {
       char lbl[32];
-      snprintf(lbl, sizeof(lbl), "Žaluzie %u", (unsigned)(iohc_store::deviceCount + 1));
+      snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
       auto kind = d.hasTilt ? iohc_store::CoverKind::VENETIAN_TILT
                             : iohc_store::CoverKind::ROLLER_LIFT;
       iohc_store::upsertDevice(d.dst, lbl, kind);

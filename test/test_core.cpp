@@ -119,8 +119,14 @@ static void testUtf8AndShortName() {
   iohc_codec::copyUtf8Safe(exactBuf, sizeof(exactBuf), "abcž");
   EXPECT_STREQ(exactBuf, "abcž");
 
-  // makeShortName
+  // makeShortName (English & Czech prefixes)
   char sn[14];
+  iohc_codec::makeShortName("Blind Living Room", sn, sizeof(sn));
+  EXPECT_STREQ(sn, "Living Room");
+  iohc_codec::makeShortName("Shutter Bedroom", sn, sizeof(sn));
+  EXPECT_STREQ(sn, "Bedroom");
+  iohc_codec::makeShortName("Blind 1", sn, sizeof(sn));
+  EXPECT_STREQ(sn, "Blind 1");
   iohc_codec::makeShortName("Žaluzie obývák televize", sn, sizeof(sn));
   EXPECT_STREQ(sn, "Obyvak televi");
   iohc_codec::makeShortName("Žaluzie kuchyň", sn, sizeof(sn));

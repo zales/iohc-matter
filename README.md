@@ -1,65 +1,64 @@
-# iohc-matter (v2.0) — Matter Bridge pro Somfy io-homecontrol 2W (Heltec Wireless Paper)
+# iohc-matter (v2.0.1) — Native Matter Bridge for Somfy io-homecontrol 2W (Heltec Wireless Paper)
 
-Nativní Matter-over-Wi-Fi Bridge pro **Heltec Wireless Paper v1.1 / v1.1.1 / v1.2** (ESP32-S3FN8 + SX1262 + 2.13" E-Ink), který vystaví až **16 zařízení Somfy io-homecontrol 2W** (venkovní žaluzie s náklonem, rolety, screeny, markýzy) jako **nativní Matter Bridge** (`Aggregator` + dynamické `BridgedNode` + `WindowCovering`) — **bez editace zdrojového kódu a bez USB konzole**.
+A native Matter-over-Wi-Fi Bridge for **Heltec Wireless Paper v1.1 / v1.1.1 / v1.2** (ESP32-S3FN8 + SX1262 + 2.13" E-Ink) that exposes up to **16 Somfy io-homecontrol 2W devices** (exterior venetian blinds with tilt, roller/screen shades, awnings) as a **native Matter Bridge** (`Aggregator` + dynamic `BridgedNode` + `WindowCovering`) — **with zero source-code editing and no USB console required**.
 
-## Instalace jedním klikem z prohlížeče (USB Web Flasher)
-👉 **[https://zales.github.io/iohc-matter/](https://zales.github.io/iohc-matter/)** (Google Chrome / Edge / Brave — připoj Heltec USB-C kabelem a klikni na *Nahrát firmware přes USB*).
+## One-Click Browser Installation (USB Web Flasher)
+👉 **[https://zales.github.io/iohc-matter/](https://zales.github.io/iohc-matter/)** (Google Chrome / Edge / Brave — plug in your Heltec over USB-C and click *Install Firmware via USB*).
 
-Firmware má přednastavený veřejný HTTPS OTA manifest (`https://zales.github.io/iohc-matter/manifest.json`) a automatickou noční kontrolu v **01:00**.
+The firmware ships with the public HTTPS OTA manifest pre-configured (`https://zales.github.io/iohc-matter/manifest.json`) and automatic nightly update checks at **01:00**.
 
-## Architektura
-- **Dvoufázový boot pro ESP32-S3 bez PSRAM:**
-  - **Setup mód:** WPA2-PSK Captive Portal AP (`SomfyBridge-XXXX` s náhodným 8znakovým heslem v QR kódu na displeji) + webový průvodce. Matter neběží → ~200 KB volné RAM.
-  - **Matter Bridge mód:** Captive Portal ani web server se nespouští (0 B RAM), BLE RAM se uvolní ihned po startu, `WIFI_PS_NONE` pro nízkou latenci.
-- **Vyhrazený FreeRTOS RF task (`iohc_rf`):** 868 MHz retransmise a polly nikdy neblokují tlačítko `PRG`, displej ani sériovou konzoli; přístup k SX1262 a stavovým snímkům je chráněn mutexem a spinlockem.
-- **Hardwarový Task Watchdog (30 s TWDT):** hlídá jak `loopTask`, tak `iohc_rf`.
-- **Nulová alokace `String` v hlavní smyčce:** stabilní paměť bez fragmentace heapu.
-- **Autodetekce E-Ink panelu:** `LCMEN2R13EFC1` (v1.1) vs. `E0213A367` (v1.1.1/v1.2) se detekuje automaticky při startu.
+## Architecture
+- **Dual-mode boot tailored for PSRAM-less ESP32-S3:**
+  - **Setup Mode:** WPA2-PSK Captive Portal AP (`SomfyBridge-XXXX` with a random 8-character password encoded in the E-Ink Wi-Fi QR code) + mobile setup wizard. Matter is not started → ~200 KB free RAM.
+  - **Matter Bridge Mode:** Captive Portal and web server are never instantiated (0 B RAM), BLE memory is reclaimed right after startup, and `WIFI_PS_NONE` keeps Matter latency low.
+- **Dedicated FreeRTOS RF Task (`iohc_rf`):** 868 MHz retransmissions and polling never block the `PRG` button, E-Ink UI, or serial console; SX1262 access and state snapshots are protected by a mutex and spinlock.
+- **Hardware Task Watchdog (30 s TWDT):** monitors both `loopTask` and `iohc_rf`.
+- **Zero `String` allocations in the main loop:** steady heap without fragmentation.
+- **Automatic E-Ink panel detection:** `LCMEN2R13EFC1` (v1.1) vs. `E0213A367` (v1.1.1 / v1.2) is detected automatically at boot.
 
-## Struktura zdrojových kódů
-- `src/iohc_codec.h` — čisté přenositelné pomocné funkce bez Arduino závislostí (UTF-8, hex, JSON escape, Somfy `0x04`/`0x71` parser).
-- `src/iohc_crypto.{h,cpp}` — CRC-16 (`0x8408`), UART air kodek, AES-128 2W HMAC / Key Transfer + boot self-test.
-- `src/iohc_store.{h,cpp}` — NVS persistence (Wi-Fi, 2W klíč, seznam motorů).
-- `src/iohc_rf.{h,cpp}` — SX1262 868 MHz engine, FreeRTOS task, fronta příkazů, pasivní sniffer a záchranný periodický poll.
-- `src/setup_portal.{h,cpp}` — WPA2 Captive Portal + mobilní webový průvodce.
-- `src/heltec_matter_ui.{h,cpp}` — 2.13" E-Ink rozhraní, E-Ink OTA progress bar a gesta tlačítka `PRG`.
-- `src/http_ota.{h,cpp}` — veřejné HTTP/HTTPS OTA aktualizace v lehkém OTA boot módu (~220 KB volné RAM, Mozilla CA bundle, GitHub Releases 302 redirecty, SHA-256 validace, automatický bootloader rollback).
-- `src/matter_ota.{h,cpp}` — nativní Matter OTA Software Update Requestor (`0x002A` / `0x0029`, BDX, SHA-256 validace).
-- `src/main.cpp` — Matter Aggregator/BridgedNode integrace, Wi-Fi STA s backoffem, sériová konzole.
-- `scripts/make_ota_release.py` — vygeneruje `firmware.bin` + `manifest.json` pro veřejné HTTP/HTTPS OTA (GitHub Releases / vlastní web).
-- `scripts/make_matter_ota.py` — zabalení `firmware.bin` do standardního Matter `.ota` obrazu + `.json` metadat pro lokální HA Matter Server.
-- `test/test_core.cpp` — hostitelské C++17 unit testy protokolu, kryptografie, kodeku a OTA manifestu.
+## Source Layout
+- `src/iohc_codec.h` — pure portable helpers with zero Arduino dependencies (UTF-8 transliteration, hex, JSON escaping, Somfy `0x04`/`0x71` status parser, OTA manifest parser).
+- `src/iohc_crypto.{h,cpp}` — CRC-16 (`0x8408`), UART air codec, AES-128 2W HMAC / Key Transfer + boot self-test.
+- `src/iohc_store.{h,cpp}` — NVS persistence (Wi-Fi credentials, 2W system key, device list, OTA settings).
+- `src/iohc_rf.{h,cpp}` — SX1262 868 MHz engine, FreeRTOS task, command queue, passive sniffer, and periodic background polling.
+- `src/setup_portal.{h,cpp}` — WPA2 Captive Portal + mobile web setup wizard + local `.bin` OTA upload.
+- `src/heltec_matter_ui.{h,cpp}` — 2.13" E-Ink UI, OTA progress bar, and `PRG` button gestures.
+- `src/http_ota.{h,cpp}` — public HTTP/HTTPS OTA updater running in a dedicated lightweight OTA boot mode (~147 KB free RAM, Mozilla CA bundle, GitHub 302 redirects, SHA-256 verification, automatic bootloader rollback).
+- `src/matter_ota.{h,cpp}` — native Matter OTA Software Update Requestor (`0x002A` / `0x0029`, BDX, SHA-256 verification).
+- `src/main.cpp` — Matter Aggregator/BridgedNode integration, Wi-Fi STA with exponential backoff, SNTP nightly OTA scheduler, and serial console.
+- `scripts/make_ota_release.py` — generates `firmware.bin`, `manifest.json`, `firmware.factory.bin`, and `esp-web-manifest.json` for public HTTPS OTA + ESP Web Tools.
+- `scripts/make_matter_ota.py` — packs `firmware.bin` into a standard Matter `.ota` image + `.json` descriptor for a local Home Assistant Matter Server.
+- `test/test_core.cpp` — host C++17 unit tests covering protocol framing, cryptography, codecs, and OTA manifest parsing.
 
-## Kompilace, testy a nahrání
+## Build, Test & Flash
 
 ```bash
-# Hostitelské unit testy (macOS / Linux)
-clang++ -std=c++17 -Wall -Wextra -Werror -Iiohc-matter/src \
-  iohc-matter/test/test_core.cpp iohc-matter/src/iohc_crypto.cpp -o /tmp/test_iohc && /tmp/test_iohc
+# Host C++17 unit tests (macOS / Linux)
+clang++ -std=c++17 -Wall -Wextra -Werror -Isrc \
+  test/test_core.cpp src/iohc_crypto.cpp -o /tmp/test_iohc && /tmp/test_iohc
 
-# Kompilace a nahrání přes USB
-pio run -d iohc-matter -t upload
+# Build and upload over USB
+pio run -e heltec_paper -t upload
 
-# Vytvoření veřejného HTTP/HTTPS OTA release balíčku (GitHub Releases / vlastní server)
-python3 iohc-matter/scripts/make_ota_release.py \
-  --input iohc-matter/.pio/build/heltec_paper/firmware.bin \
+# Package a public HTTP/HTTPS OTA + ESP Web Tools release bundle
+python3 scripts/make_ota_release.py \
+  --input .pio/build/heltec_paper/firmware.bin \
+  --factory .pio/build/heltec_paper/firmware.factory.bin \
   --version 201 --version-string iohc-matter-2.0.1 \
-  --base-url https://github.com/OWNER/REPO/releases/download/v2.0.1 \
-  --out-dir iohc-matter/dist/release
+  --base-url https://zales.github.io/iohc-matter \
+  --out-dir dist/site
 ```
 
-## Veřejné HTTP/HTTPS OTA aktualizace (pro všechny uživatele)
-1. V `platformio.ini` můžeš napevno nastavit výchozí URL pro všechny uživatele flagem:
-   `-DDEFAULT_OTA_MANIFEST_URL=\"https://github.com/OWNER/REPO/releases/latest/download/manifest.json\"`
-   (nebo ji uživatel zadá v Setup Portálu / sériovým příkazem `ota_url <url>`).
-2. Při vydání nové verze zvyš `FW_VERSION_NUM` a `FW_VERSION` v `src/main.cpp`, přelož `pio run -d iohc-matter`, zabal release skriptem `scripts/make_ota_release.py` a nahraj `firmware.bin` + `manifest.json` do GitHub Release.
-3. **Automatická noční aktualizace v 01:00 (Europe/Prague přes SNTP):** pokud je nastavena `ota_url` a zapnuto `auto_ota` (výchozí: zapnuto), Heltec se každý den mezi `01:00` a `01:03` (s náhodným jitterem podle MAC a pojistkou `last_ota_day` v NVS proti smyčce, a jen pokud žádná žaluzie zrovna nejede) restartuje do lehkého OTA módu (~220 KB volné RAM), zkontroluje `manifest.json` a při novější verzi stáhne `firmware.bin` přes HTTPS, ověří **SHA-256**, zapíše do druhého OTA slotu a restartuje se zpět do Matter módu. Aktualizaci lze spustit i ručně v Setup Portálu (**Aktualizovat z webu** nebo nahráním lokálního `.bin`) či přes USB (`ota_update`).
+## Public HTTP/HTTPS OTA Updates
+1. A default manifest URL is baked into `platformio.ini` via `-DDEFAULT_OTA_MANIFEST_URL=\"https://zales.github.io/iohc-matter/manifest.json\"` (and can be overridden per device in the Setup Portal or via `ota_url <url>`).
+2. To ship a new release, bump `FW_VERSION_NUM` and `FW_VERSION` in `src/main.cpp`, tag `vX.Y.Z`, and push — GitHub Actions (`.github/workflows/release.yml`) automatically runs unit tests, builds `firmware.bin` + `firmware.factory.bin`, publishes the GitHub Release, and updates GitHub Pages (`gh-pages`).
+3. **Automatic Nightly Update at 01:00 (`Europe/Prague` via SNTP):** when `ota_url` is set and `auto_ota` is enabled (on by default), the bridge wakes once per day between `01:00` and `01:03` (with per-MAC jitter, NVS `last_ota_day` anti-loop guard, and only when no blinds are moving), reboots into lightweight OTA mode, checks `manifest.json`, downloads `firmware.bin` over HTTPS if a newer version exists, verifies **SHA-256**, flashes the inactive OTA slot, and reboots back into Matter mode. Updates can also be triggered manually from the Setup Portal (**Update from Web** or local `.bin` upload) or via USB serial (`ota_update`).
 
-## Ovládání tlačítkem `PRG` (GPIO 0)
-- **1× krátký stisk:** přepíná obrazovky (`Přehled` → výběr dlaždic v `Rychlém ovládání` → `Diagnostika & Stav` → zpět na `Přehled`; po 45 s se vrátí na přehled).
-- **2× rychlý stisk:** na `Přehledu`/`Diagnostice` načte stav všech žaluzií; v `Rychlém ovládání` spustí vybranou scénu.
-- **Stisk 2 s (LED 2× blikne):** přepne do **Setup módu** (WPA2 Captive Portal — bez ztráty Matter spárování).
-- **Stisk 6 s (LED 5× blikne):** zruší Matter spárování (`Matter.decommission()`).
+## `PRG` Button Controls (GPIO 0)
+- **1× short press:** cycle screens (`Overview` → `Quick Control` tile selection → `Diagnostics & Status` → back to `Overview`; auto-returns to `Overview` after 45 s).
+- **2× fast press:** poll all blinds on `Overview` / `Diagnostics`, or execute the highlighted scene in `Quick Control`.
+- **Hold 2 s (LED blinks 2×):** reboot into **Setup Mode** (WPA2 Captive Portal — Matter pairing is preserved).
+- **Hold 6 s (LED blinks 5×):** decommission Matter pairing (`Matter.decommission()`).
 
-## Sériová konzole (115200 baud)
+## Serial Console (115200 baud)
 `status`, `setup`, `matter`, `wifi <ssid> <pass>`, `wifi_clear`, `set_key <32hex> [6hex]`, `gen_key`, `extract`, `scan`, `pair`, `devs`, `add_dev <6hex> <tilt|lift|awning> <label>`, `del_dev <6hex>`, `poll`, `ota_url <url|clear>`, `auto_ota <on|off>`, `ota_update`, `ota_force`, `ota_query`, `decommission`, `reboot`.

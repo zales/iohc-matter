@@ -103,7 +103,11 @@ static inline void makeShortName(const char *label, char *out, size_t outSize) {
   const char *p = ascii;
   while (*p == ' ') p++;
   const char *stripped = p;
-  if (asciiPrefixMatch(p, "Zaluzie ", 8)) stripped = p + 8;
+  if (asciiPrefixMatch(p, "Blind ", 6)) stripped = p + 6;
+  else if (asciiPrefixMatch(p, "Shutter ", 8)) stripped = p + 8;
+  else if (asciiPrefixMatch(p, "Shade ", 6)) stripped = p + 6;
+  else if (asciiPrefixMatch(p, "Awning ", 7)) stripped = p + 7;
+  else if (asciiPrefixMatch(p, "Zaluzie ", 8)) stripped = p + 8;
   else if (asciiPrefixMatch(p, "Roleta ", 7)) stripped = p + 7;
   else if (asciiPrefixMatch(p, "Markyza ", 8)) stripped = p + 8;
   while (*stripped == ' ') stripped++;

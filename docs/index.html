@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="cs">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -79,21 +79,21 @@ a:hover{text-decoration:underline}
     </div>
     <h1>iohc-matter Web Flasher</h1>
     <p class="lead">
-      Nativní Matter Bridge pro až 16 žaluzií, rolet a markýz Somfy io-homecontrol 2W s automatickou detekcí E-Ink panelu, WPA2 průvodcem z mobilu a nočními HTTPS OTA aktualizacemi.
+      Native Matter Bridge for up to 16 Somfy io-homecontrol 2W venetian blinds, roller shades, and awnings — featuring automatic E-Ink panel detection, a mobile WPA2 setup wizard, and nightly HTTPS OTA updates.
     </p>
 
     <div class="flash-box">
       <div class="meta">
-        <strong id="fwVer">Načítám aktuální verzi…</strong>
+        <strong id="fwVer">Loading latest release…</strong>
         <span id="fwInfo">ESP32-S3FN8 • 8 MB Flash • CP2102 USB-C</span>
       </div>
       <esp-web-install-button manifest="./esp-web-manifest.json">
-        <button slot="activate" class="btn">Nahrát firmware přes USB</button>
+        <button slot="activate" class="btn">Install Firmware via USB</button>
         <div slot="unsupported" class="unsupported">
-          Pro flashování přes USB otevři stránku v <b>Google Chrome</b>, <b>Microsoft Edge</b> nebo <b>Brave</b> na počítači.
+          To flash over USB, open this page in <b>Google Chrome</b>, <b>Microsoft Edge</b>, or <b>Brave</b> on a desktop computer.
         </div>
         <div slot="not-allowed" class="unsupported">
-          Web Serial vyžaduje zabezpečené HTTPS připojení.
+          Web Serial requires a secure HTTPS connection.
         </div>
       </esp-web-install-button>
     </div>
@@ -101,49 +101,49 @@ a:hover{text-decoration:underline}
 
   <div class="grid">
     <div class="card">
-      <h2>1. První instalace přes USB kabel</h2>
+      <h2>1. First-Time USB Installation</h2>
       <ol>
-        <li>Připoj <strong>Heltec Wireless Paper</strong> datovým USB-C kabelem k počítači.</li>
-        <li>Klikni na <strong>Nahrát firmware přes USB</strong> a vyber sériový port (<code>CP2102</code> / <code>usbserial</code>).</li>
-        <li>Počkej ~40 sekund na dokončení zápisu a restart desky.</li>
-        <li>Na E-Ink displeji se zobrazí <strong>Wi-Fi QR kód</strong> pro síť <code>SomfyBridge-XXXX</code> s náhodným WPA2 heslem.</li>
+        <li>Connect your <strong>Heltec Wireless Paper</strong> to your computer with a USB-C data cable.</li>
+        <li>Click <strong>Install Firmware via USB</strong> and select the serial port (<code>CP2102</code> / <code>usbserial</code>).</li>
+        <li>Wait ~40 seconds for flashing and automatic reboot to finish.</li>
+        <li>The E-Ink display will show a <strong>Wi-Fi QR code</strong> for <code>SomfyBridge-XXXX</code> with a random WPA2 password.</li>
       </ol>
     </div>
 
     <div class="card">
-      <h2>2. Nastavení z mobilu &amp; Matter</h2>
+      <h2>2. Mobile Setup &amp; Matter Pairing</h2>
       <ol>
-        <li>Naskenuj Wi-Fi QR kód mobilem → otevře se průvodce na <code>192.168.4.1</code>.</li>
-        <li>Vyber domácí Wi-Fi, převeď Somfy 2W klíč z TaHomy (nebo vygeneruj nový) a vyhledej motory.</li>
-        <li>Pojmenuj žaluzie a klikni na <strong>Dokončit a spustit Matter Bridge</strong>.</li>
-        <li>Naskenuj <strong>Matter QR kód</strong> v Home Assistantu nebo Apple Home.</li>
+        <li>Scan the Wi-Fi QR code with your phone → the setup wizard opens at <code>192.168.4.1</code>.</li>
+        <li>Pick your home Wi-Fi, transfer the Somfy 2W key from TaHoma (or generate a new one), and discover your motors.</li>
+        <li>Name your blinds and click <strong>Finish &amp; Start Matter Bridge</strong>.</li>
+        <li>Scan the <strong>Matter QR code</strong> in Home Assistant or Apple Home.</li>
       </ol>
     </div>
   </div>
 
   <div class="grid">
     <div class="card">
-      <h2>Automatické HTTPS OTA aktualizace</h2>
+      <h2>Automatic HTTPS OTA Updates</h2>
       <ul>
-        <li>Výchozí manifest je rovnou nastavený na tento server (<code>manifest.json</code>).</li>
-        <li>Každou noc v <strong>01:00</strong> (Europe/Prague) bridge sám zkontroluje novou verzi, stáhne <code>firmware.bin</code> přes HTTPS, ověří <strong>SHA-256</strong> a přepne OTA oddíl.</li>
-        <li>Aktualizaci lze kdykoli spustit i ručně v Setup Portálu nebo nahrát vlastní <code>.bin</code>.</li>
+        <li>The default OTA manifest URL is pre-configured to this host (<code>manifest.json</code>).</li>
+        <li>Every night at <strong>01:00</strong> (Europe/Prague), the bridge checks for updates, downloads <code>firmware.bin</code> over HTTPS, verifies <strong>SHA-256</strong>, and swaps OTA slots safely.</li>
+        <li>You can also trigger an update manually from the Setup Portal or upload a local <code>.bin</code> file.</li>
       </ul>
     </div>
 
     <div class="card">
-      <h2>Tlačítko PRG (GPIO 0)</h2>
+      <h2>PRG Button (GPIO 0)</h2>
       <ul>
-        <li><strong>1× krátký stisk:</strong> přepíná obrazovky (Přehled → Rychlé ovládání → Diagnostika).</li>
-        <li><strong>2× rychlý stisk:</strong> načte stav všech žaluzií (v Rychlém ovládání spustí scénu).</li>
-        <li><strong>Podržet 2 s:</strong> spustí WPA2 Setup Portal (bez ztráty Matter spárování).</li>
-        <li><strong>Podržet 6 s:</strong> zruší Matter spárování (decommission).</li>
+        <li><strong>1× short press:</strong> cycle screens (Overview → Quick Control → Diagnostics).</li>
+        <li><strong>2× fast press:</strong> poll all blinds (or trigger the selected scene in Quick Control).</li>
+        <li><strong>Hold 2 s:</strong> enter WPA2 Setup Portal (Matter pairing is preserved).</li>
+        <li><strong>Hold 6 s:</strong> factory-decommission Matter pairing.</li>
       </ul>
     </div>
   </div>
 
   <div class="foot">
-    <span>Zdrojový kód &amp; releasy: <a href="https://github.com/zales/iohc-matter">github.com/zales/iohc-matter</a></span>
+    <span>Source code &amp; releases: <a href="https://github.com/zales/iohc-matter">github.com/zales/iohc-matter</a></span>
     <span>OTA manifest: <a href="./manifest.json">manifest.json</a></span>
   </div>
 </div>
@@ -152,7 +152,7 @@ a:hover{text-decoration:underline}
 fetch('./manifest.json',{cache:'no-store'})
   .then(r=>r.json())
   .then(m=>{
-    document.getElementById('fwVer').textContent=`Verze ${m.version_str} (build #${m.version})`;
+    document.getElementById('fwVer').textContent=`Version ${m.version_str} (build #${m.version})`;
     const mb=(m.size/1048576).toFixed(2);
     document.getElementById('fwInfo').textContent=`ESP32-S3 • ${mb} MB • SHA-256 ${m.sha256.slice(0,12)}…`;
   })

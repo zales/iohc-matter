@@ -267,7 +267,7 @@ static void drawSetupPortalScreen(uint8_t bCount) {
   epd->drawLine(119, 6, 119, SCR_H - 7, BLACK);
 
   epd->fillRoundRect(124, 4, 122, 16, 3, BLACK);
-  drawCentered("PRUVODCE SETUP", 185, 8, WHITE);
+  drawCentered("SETUP WIZARD", 185, 8, WHITE);
 
   epd->setFont(nullptr);
   epd->setTextSize(1);
@@ -275,9 +275,9 @@ static void drawSetupPortalScreen(uint8_t bCount) {
 
   char lineAp[24], linePass[24];
   snprintf(lineAp, sizeof(lineAp), "AP: %.16s", ap);
-  snprintf(linePass, sizeof(linePass), "Heslo: %.12s", pass);
+  snprintf(linePass, sizeof(linePass), "Pass: %.14s", pass);
 
-  epd->setCursor(126, 24); epd->print("1. Naskenuj Wi-Fi QR");
+  epd->setCursor(126, 24); epd->print("1. Scan Wi-Fi QR");
   epd->setCursor(126, 35); epd->print(lineAp);
   epd->setCursor(126, 46); epd->print(linePass);
   epd->setCursor(126, 57); epd->print("2. Web: 192.168.4.1");
@@ -285,9 +285,9 @@ static void drawSetupPortalScreen(uint8_t bCount) {
   epd->drawLine(126, 68, 244, 68, BLACK);
 
   char l1[24], l2[24], l3[24];
-  snprintf(l1, sizeof(l1), "Wi-Fi:   %s", wifiHasCredentials() ? "OK" : "CHYBI");
-  snprintf(l2, sizeof(l2), "Klic 2W: %s", iohc_rf::hasKey() ? "OK" : "CHYBI");
-  snprintf(l3, sizeof(l3), "Zaluzie: %u", bCount);
+  snprintf(l1, sizeof(l1), "Wi-Fi:   %s", wifiHasCredentials() ? "OK" : "MISSING");
+  snprintf(l2, sizeof(l2), "2W Key:  %s", iohc_rf::hasKey() ? "OK" : "MISSING");
+  snprintf(l3, sizeof(l3), "Blinds:  %u", bCount);
   epd->setCursor(126, 72); epd->print(l1);
   epd->setCursor(126, 83); epd->print(l2);
   epd->setCursor(126, 94); epd->print(l3);
@@ -295,10 +295,10 @@ static void drawSetupPortalScreen(uint8_t bCount) {
   const char *es = iohc_rf::getExtractStateStr();
   if (strcmp(es, "idle") != 0) {
     epd->fillRect(124, 106, 122, 13, BLACK);
-    drawCentered("868MHz: PRIJEM KLICE", 185, 109, WHITE);
+    drawCentered("868MHz: KEY LISTEN", 185, 109, WHITE);
   } else {
     epd->setCursor(126, 108);
-    epd->print("PRG = spustit Matter");
+    epd->print("PRG = start Matter");
   }
 }
 
@@ -315,7 +315,7 @@ static void drawWifiWaitScreen(uint8_t bCount) {
   drawWifiBars(SCR_W - 16, 4, -100, false, WHITE);
 
   epd->setTextColor(BLACK);
-  drawCentered("Pripojuji k Wi-Fi...", SCR_W / 2, 30, BLACK);
+  drawCentered("Connecting to Wi-Fi...", SCR_W / 2, 30, BLACK);
 
   char ssid[33], ssidLine[40];
   wifiGetSsid(ssid, sizeof(ssid));
@@ -323,12 +323,12 @@ static void drawWifiWaitScreen(uint8_t bCount) {
   drawCentered(ssidLine, SCR_W / 2, 48, BLACK);
 
   epd->drawRoundRect(10, 66, SCR_W - 20, 32, 4, BLACK);
-  drawCentered("Podrz PRG 2s pro Setup Wi-Fi", SCR_W / 2, 73, BLACK);
-  drawCentered("nebo USB: wifi <ssid> <heslo>", SCR_W / 2, 85, BLACK);
+  drawCentered("Hold PRG 2s for Wi-Fi Setup", SCR_W / 2, 73, BLACK);
+  drawCentered("or USB: wifi <ssid> <pass>", SCR_W / 2, 85, BLACK);
 
   char foot[40];
-  snprintf(foot, sizeof(foot), "Klic: %s | Zaluzie: %u",
-           iohc_rf::hasKey() ? "OK" : "CHYBI", bCount);
+  snprintf(foot, sizeof(foot), "Key: %s | Blinds: %u",
+           iohc_rf::hasKey() ? "OK" : "MISSING", bCount);
   drawCentered(foot, SCR_W / 2, 107, BLACK);
 }
 
@@ -345,19 +345,19 @@ static void drawMatterQrScreen(uint8_t bCount) {
     drawQrLeft(qrPayload);
   } else {
     epd->drawRoundRect(8, 12, 102, 98, 6, BLACK);
-    drawCentered("Startuji", 59, 48, BLACK);
+    drawCentered("Starting", 59, 48, BLACK);
     drawCentered("Matter...", 59, 62, BLACK);
   }
 
   epd->drawLine(119, 6, 119, SCR_H - 7, BLACK);
 
   epd->fillRoundRect(124, 4, 122, 18, 3, BLACK);
-  drawCentered("MATTER PAROVANI", 185, 9, WHITE);
+  drawCentered("MATTER PAIRING", 185, 9, WHITE);
 
   epd->setFont(nullptr);
   epd->setTextSize(1);
   epd->setTextColor(BLACK);
-  drawCentered("Naskenuj v HA / Home", 185, 27, BLACK);
+  drawCentered("Scan in HA / Home", 185, 27, BLACK);
 
   epd->drawRoundRect(124, 40, 122, 20, 4, BLACK);
   size_t mLen = strlen(manualCode);
@@ -368,16 +368,16 @@ static void drawMatterQrScreen(uint8_t bCount) {
   } else if (mLen > 0) {
     drawCentered(manualCode, 185, 46, BLACK);
   } else {
-    drawCentered("ceka na kod...", 185, 46, BLACK);
+    drawCentered("waiting for code...", 185, 46, BLACK);
   }
 
   char lIp[24], lKey[24];
   snprintf(lIp, sizeof(lIp), "IP:%s", ip[0] ? ip : "DHCP...");
-  snprintf(lKey, sizeof(lKey), "Zal:%u | Klic:%s",
+  snprintf(lKey, sizeof(lKey), "Blinds:%u | Key:%s",
            bCount, iohc_rf::hasKey() ? "OK" : "!");
   epd->setCursor(126, 68);  epd->print(lIp);
   epd->setCursor(126, 81);  epd->print(lKey);
-  epd->setCursor(126, 94);  epd->print("PRG 2s = Setup web");
+  epd->setCursor(126, 94);  epd->print("PRG 2s = Web Setup");
   epd->setCursor(126, 107); epd->print("PRG 6s = Reset Mtr");
 }
 
@@ -443,7 +443,7 @@ static void drawDashboardScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
 
     if (b.state == 4) {
       epd->fillRoundRect(cx + cw - 30, cy + 3, 27, 10, 2, BLACK);
-      drawCentered("JEDE", cx + cw - 16, cy + 4, WHITE);
+      drawCentered("MOVE", cx + cw - 16, cy + 4, WHITE);
     } else {
       char val[14];
       if (b.pos >= 0 || b.tilt >= 0) {
@@ -482,7 +482,7 @@ static void drawDashboardScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   } else {
     char leftFoot[34];
     if (totalPages > 1) {
-      snprintf(leftFoot, sizeof(leftFoot), "%u/%u OK s.%u/%u", okCount, total, dashPage + 1, totalPages);
+      snprintf(leftFoot, sizeof(leftFoot), "%u/%u OK p.%u/%u", okCount, total, dashPage + 1, totalPages);
     } else if (diag.lastRssi < -1.0f) {
       snprintf(leftFoot, sizeof(leftFoot), "%u/%u OK %.0fdBm", okCount, total, diag.lastRssi);
     } else {
@@ -493,7 +493,7 @@ static void drawDashboardScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
     epd->setTextColor(BLACK);
     epd->setCursor(4, 112);
     epd->print(leftFoot);
-    drawRight("1x:ovl 2x:poll 2s:web", SCR_W - 4, 112, BLACK);
+    drawRight("1x:ctrl 2x:poll 2s:web", SCR_W - 4, 112, BLACK);
   }
 }
 
@@ -506,17 +506,17 @@ static void drawQuickCtrlScreen(uint8_t total) {
   epd->setTextSize(1);
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
-  epd->print("RYCHLE OVLADANI");
+  epd->print("QUICK CONTROL");
   char cnt[16];
-  snprintf(cnt, sizeof(cnt), "VSE (%u)", total);
+  snprintf(cnt, sizeof(cnt), "ALL (%u)", total);
   drawRight(cnt, SCR_W - 6, 5, WHITE);
 
   struct TileDef { const char *title; const char *sub; };
   static const TileDef TILES[4] = {
-      {"OTEVRIT",  "100% nahoru"},
-      {"ZASTINIT", "0% / naklon 50%"},
-      {"ZAVRIT",   "0% uplna tma"},
-      {"STOP",     "Okamzite zastavit"},
+      {"OPEN",  "100% fully open"},
+      {"SHADE", "0% / tilt 50%"},
+      {"CLOSE", "0% fully closed"},
+      {"STOP",  "Stop all motion"},
   };
 
   for (uint8_t i = 0; i < 4; i++) {
@@ -557,8 +557,8 @@ static void drawQuickCtrlScreen(uint8_t total) {
     epd->setTextSize(1);
     epd->setTextColor(BLACK);
     epd->setCursor(4, 112);
-    epd->print("1x:vybrat");
-    drawRight("2x:SPUSTIT | 1x na konci:stav", SCR_W - 4, 112, BLACK);
+    epd->print("1x:next");
+    drawRight("2x:RUN | end:status", SCR_W - 4, 112, BLACK);
   }
 }
 
@@ -572,14 +572,14 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   epd->setTextSize(1);
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
-  epd->print("DIAGNOSTIKA & STAV");
-  drawRight("v2.0", SCR_W - 6, 5, WHITE);
+  epd->print("DIAGNOSTICS & INFO");
+  drawRight("v2.0.1", SCR_W - 6, 5, WHITE);
 
   epd->drawRoundRect(2, 20, 122, 85, 4, BLACK);
   epd->fillRect(2, 20, 122, 13, BLACK);
   epd->setTextColor(WHITE);
   epd->setCursor(6, 23);
-  epd->print("SIT & MATTER");
+  epd->print("NET & MATTER");
   drawWifiBars(110, 22, wifiGetRssi(), wifiIsConnected(), WHITE);
 
   epd->setTextColor(BLACK);
@@ -590,7 +590,7 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   snprintf(l2, sizeof(l2), "WiFi:%ddBm", wifiIsConnected() ? wifiGetRssi() : 0);
   snprintf(l3, sizeof(l3), "Mtr:%s (%uf)", matterIsConnected() ? "ON" : "WAIT", matterGetFabricCount());
   snprintf(l4, sizeof(l4), "Up:%s", up);
-  snprintf(l5, sizeof(l5), "RAM:%luK volno", (unsigned long)appGetFreeHeapKb());
+  snprintf(l5, sizeof(l5), "RAM:%luK free", (unsigned long)appGetFreeHeapKb());
   epd->setCursor(6, 37); epd->print(l1);
   epd->setCursor(6, 50); epd->print(l2);
   epd->setCursor(6, 63); epd->print(l3);
@@ -611,12 +611,12 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   iohc_codec::toHexBuf(iohc_rf::getSrcAddr(), 3, srcHex, sizeof(srcHex));
   formatAge(diag.lastRfActivityMs, age, sizeof(age));
   snprintf(r1, sizeof(r1), "Hub:%s (%s)", srcHex, iohc_rf::hasKey() ? "OK" : "!");
-  snprintf(r2, sizeof(r2), "Motory:%u/%u OK", okCount, total);
+  snprintf(r2, sizeof(r2), "Motors:%u/%u OK", okCount, total);
   snprintf(r3, sizeof(r3), "TX:%lu RX:%lu", (unsigned long)diag.txCount, (unsigned long)diag.rxCount);
   if (diag.lastRssi < -1.0f) {
     snprintf(r4, sizeof(r4), "RF:%.0fdBm (%s)", diag.lastRssi, age);
   } else {
-    snprintf(r4, sizeof(r4), "RF: ceka (%s)", age);
+    snprintf(r4, sizeof(r4), "RF: idle (%s)", age);
   }
   snprintf(r5, sizeof(r5), "AP: PRG 2s = web");
   epd->setTextColor(BLACK);
@@ -628,7 +628,7 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
 
   epd->drawLine(2, 108, SCR_W - 3, 108, BLACK);
   epd->setCursor(4, 112);
-  epd->print("1x:prehled 2x:poll");
+  epd->print("1x:home 2x:poll");
   drawRight("2s:web 6s:reset", SCR_W - 4, 112, BLACK);
 }
 
@@ -741,9 +741,9 @@ void drawOtaProgress(const char *title, const char *detail, int pct) {
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("HTTP/HTTPS OTA");
-  drawRight("v2.0", SCR_W - 6, 5, WHITE);
+  drawRight("v2.0.1", SCR_W - 6, 5, WHITE);
 
-  drawCentered(title ? title : "AKTUALIZACE FW", SCR_W / 2, 30, BLACK);
+  drawCentered(title ? title : "FIRMWARE UPDATE", SCR_W / 2, 30, BLACK);
   if (detail && detail[0]) {
     char dline[34];
     snprintf(dline, sizeof(dline), "%.32s", detail);
@@ -760,7 +760,7 @@ void drawOtaProgress(const char *title, const char *detail, int pct) {
     drawCentered(ptxt, SCR_W / 2, 92, BLACK);
   } else {
     epd->drawRoundRect(14, 68, SCR_W - 28, 22, 4, BLACK);
-    drawCentered("Navrat do Matter za 3s...", SCR_W / 2, 75, BLACK);
+    drawCentered("Returning to Matter in 3s...", SCR_W / 2, 75, BLACK);
   }
 
   epd->update();
@@ -812,7 +812,7 @@ static void executeDoubleClick() {
 
   if (activeView == View::QUICK_CTRL && matterIsCommissioned()) {
     static const char *SCENES[4] = {"open", "shade", "close", "stop"};
-    static const char *LABELS[4] = {"Odeslano: OTEVRIT", "Odeslano: ZASTINIT", "Odeslano: ZAVRIT", "Odeslano: STOP"};
+    static const char *LABELS[4] = {"Sent: OPEN ALL", "Sent: SHADE ALL", "Sent: CLOSE ALL", "Sent: STOP ALL"};
     blinkLed(2, 50, 50);
     iohc_rf::enqueueSceneAll(SCENES[quickSel]);
     activeView = View::DASHBOARD;
@@ -822,7 +822,7 @@ static void executeDoubleClick() {
 
   blinkLed(2, 40, 40);
   iohc_rf::enqueueSceneAll("poll");
-  showToast("Nacitam stav zaluzii...", 2600);
+  showToast("Polling all blinds...", 2600);
 }
 
 static void handlePrgButton() {

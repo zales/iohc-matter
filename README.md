@@ -2,6 +2,11 @@
 
 Nativní Matter-over-Wi-Fi Bridge pro **Heltec Wireless Paper v1.1 / v1.1.1 / v1.2** (ESP32-S3FN8 + SX1262 + 2.13" E-Ink), který vystaví až **16 zařízení Somfy io-homecontrol 2W** (venkovní žaluzie s náklonem, rolety, screeny, markýzy) jako **nativní Matter Bridge** (`Aggregator` + dynamické `BridgedNode` + `WindowCovering`) — **bez editace zdrojového kódu a bez USB konzole**.
 
+## Instalace jedním klikem z prohlížeče (USB Web Flasher)
+👉 **[https://zales.github.io/iohc-matter/](https://zales.github.io/iohc-matter/)** (Google Chrome / Edge / Brave — připoj Heltec USB-C kabelem a klikni na *Nahrát firmware přes USB*).
+
+Firmware má přednastavený veřejný HTTPS OTA manifest (`https://zales.github.io/iohc-matter/manifest.json`) a automatickou noční kontrolu v **01:00**.
+
 ## Architektura
 - **Dvoufázový boot pro ESP32-S3 bez PSRAM:**
   - **Setup mód:** WPA2-PSK Captive Portal AP (`SomfyBridge-XXXX` s náhodným 8znakovým heslem v QR kódu na displeji) + webový průvodce. Matter neběží → ~200 KB volné RAM.

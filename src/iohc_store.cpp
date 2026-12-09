@@ -20,7 +20,7 @@ uint8_t deviceCount = 0;
 
 uint8_t systemKey[16] = {0};
 bool hasSystemKey = false;
-uint8_t srcAddr[3] = {0xEE, 0x94, 0x0B};
+uint8_t srcAddr[3] = {0x42, 0x00, 0x01};
 bool hasSrcAddr = false;
 
 char wifiSsid[33] = "";

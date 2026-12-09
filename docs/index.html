@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iohc-matter — Somfy 2W Matter Bridge Web Flasher</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+:root{
+  --bg:#0b1017;--card:#131b26;--sub:#0f1620;--bd:#233042;
+  --fg:#eef4fb;--mut:#8ba0b8;--acc:#3b82f6;--ok:#22c55e;--warn:#f59e0b;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;padding:28px 16px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  background:radial-gradient(circle at top,#132036 0%,var(--bg) 55%);
+  color:var(--fg);line-height:1.55;
+}
+.wrap{max-width:740px;margin:0 auto}
+.hero{
+  background:var(--card);border:1px solid var(--bd);border-radius:18px;
+  padding:28px 24px;margin-bottom:16px;
+  box-shadow:0 16px 40px rgba(0,0,0,.35);
+}
+.badge-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.badge{
+  font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;
+  background:rgba(59,130,246,.16);color:#93c5fd;border:1px solid rgba(59,130,246,.3);
+}
+.badge.ok{background:rgba(34,197,94,.16);color:#86efac;border-color:rgba(34,197,94,.3)}
+h1{font-size:28px;margin:0 0 8px;letter-spacing:-.02em}
+.lead{color:var(--mut);margin:0 0 22px;font-size:15px}
+.flash-box{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;
+  background:var(--sub);border:1px solid var(--bd);border-radius:14px;padding:16px 18px;
+}
+.meta{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--mut)}
+.meta strong{color:var(--fg);font-size:14px;display:block;margin-bottom:2px}
+esp-web-install-button{
+  --esp-tools-button-color:#2563eb;
+  --esp-tools-button-text-color:#ffffff;
+  --esp-tools-button-border-radius:10px;
+}
+button.btn{
+  cursor:pointer;border:0;border-radius:10px;padding:12px 20px;
+  font-size:15px;font-weight:700;color:#fff;background:var(--acc);
+}
+button.btn:hover{filter:brightness(1.08)}
+.unsupported{
+  font-size:13px;color:var(--warn);background:rgba(245,158,11,.12);
+  border:1px solid rgba(245,158,11,.3);border-radius:10px;padding:10px 12px;
+}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:16px;padding:18px 20px}
+.card h2{font-size:16px;margin:0 0 10px}
+ol,ul{margin:0;padding-left:20px;color:var(--mut);font-size:14px}
+li{margin-bottom:7px}
+li strong{color:var(--fg)}
+code{
+  font-family:ui-monospace,Menlo,monospace;font-size:12.5px;
+  background:var(--sub);border:1px solid var(--bd);padding:1px 6px;border-radius:6px;color:#cbd5e1;
+}
+.foot{
+  display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;
+  color:var(--mut);font-size:13px;padding:6px 4px;
+}
+a{color:#60a5fa;text-decoration:none}
+a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div class="badge-row">
+      <span class="badge ok">Heltec Wireless Paper v1.1 / v1.1.1 / v1.2</span>
+      <span class="badge">Matter-over-Wi-Fi Bridge</span>
+      <span class="badge">Somfy io-homecontrol 2W</span>
+    </div>
+    <h1>iohc-matter Web Flasher</h1>
+    <p class="lead">
+      Nativní Matter Bridge pro až 16 žaluzií, rolet a markýz Somfy io-homecontrol 2W s automatickou detekcí E-Ink panelu, WPA2 průvodcem z mobilu a nočními HTTPS OTA aktualizacemi.
+    </p>
+
+    <div class="flash-box">
+      <div class="meta">
+        <strong id="fwVer">Načítám aktuální verzi…</strong>
+        <span id="fwInfo">ESP32-S3FN8 • 8 MB Flash • CP2102 USB-C</span>
+      </div>
+      <esp-web-install-button manifest="./esp-web-manifest.json">
+        <button slot="activate" class="btn">Nahrát firmware přes USB</button>
+        <div slot="unsupported" class="unsupported">
+          Pro flashování přes USB otevři stránku v <b>Google Chrome</b>, <b>Microsoft Edge</b> nebo <b>Brave</b> na počítači.
+        </div>
+        <div slot="not-allowed" class="unsupported">
+          Web Serial vyžaduje zabezpečené HTTPS připojení.
+        </div>
+      </esp-web-install-button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>1. První instalace přes USB kabel</h2>
+      <ol>
+        <li>Připoj <strong>Heltec Wireless Paper</strong> datovým USB-C kabelem k počítači.</li>
+        <li>Klikni na <strong>Nahrát firmware přes USB</strong> a vyber sériový port (<code>CP2102</code> / <code>usbserial</code>).</li>
+        <li>Počkej ~40 sekund na dokončení zápisu a restart desky.</li>
+        <li>Na E-Ink displeji se zobrazí <strong>Wi-Fi QR kód</strong> pro síť <code>SomfyBridge-XXXX</code> s náhodným WPA2 heslem.</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h2>2. Nastavení z mobilu &amp; Matter</h2>
+      <ol>
+        <li>Naskenuj Wi-Fi QR kód mobilem → otevře se průvodce na <code>192.168.4.1</code>.</li>
+        <li>Vyber domácí Wi-Fi, převeď Somfy 2W klíč z TaHomy (nebo vygeneruj nový) a vyhledej motory.</li>
+        <li>Pojmenuj žaluzie a klikni na <strong>Dokončit a spustit Matter Bridge</strong>.</li>
+        <li>Naskenuj <strong>Matter QR kód</strong> v Home Assistantu nebo Apple Home.</li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Automatické HTTPS OTA aktualizace</h2>
+      <ul>
+        <li>Výchozí manifest je rovnou nastavený na tento server (<code>manifest.json</code>).</li>
+        <li>Každou noc v <strong>01:00</strong> (Europe/Prague) bridge sám zkontroluje novou verzi, stáhne <code>firmware.bin</code> přes HTTPS, ověří <strong>SHA-256</strong> a přepne OTA oddíl.</li>
+        <li>Aktualizaci lze kdykoli spustit i ručně v Setup Portálu nebo nahrát vlastní <code>.bin</code>.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Tlačítko PRG (GPIO 0)</h2>
+      <ul>
+        <li><strong>1× krátký stisk:</strong> přepíná obrazovky (Přehled → Rychlé ovládání → Diagnostika).</li>
+        <li><strong>2× rychlý stisk:</strong> načte stav všech žaluzií (v Rychlém ovládání spustí scénu).</li>
+        <li><strong>Podržet 2 s:</strong> spustí WPA2 Setup Portal (bez ztráty Matter spárování).</li>
+        <li><strong>Podržet 6 s:</strong> zruší Matter spárování (decommission).</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>Zdrojový kód &amp; releasy: <a href="https://github.com/zales/iohc-matter">github.com/zales/iohc-matter</a></span>
+    <span>OTA manifest: <a href="./manifest.json">manifest.json</a></span>
+  </div>
+</div>
+
+<script>
+fetch('./manifest.json',{cache:'no-store'})
+  .then(r=>r.json())
+  .then(m=>{
+    document.getElementById('fwVer').textContent=`Verze ${m.version_str} (build #${m.version})`;
+    const mb=(m.size/1048576).toFixed(2);
+    document.getElementById('fwInfo').textContent=`ESP32-S3 • ${mb} MB • SHA-256 ${m.sha256.slice(0,12)}…`;
+  })
+  .catch(()=>{
+    document.getElementById('fwVer').textContent='iohc-matter (ESP32-S3)';
+  });
+</script>
+</body>
+</html>

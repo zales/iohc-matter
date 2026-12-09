@@ -173,7 +173,7 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
     <label>2W System Key (32 hex znaků)</label>
     <input id="kHex" placeholder="0123456789abcdef0123456789abcdef">
     <label>Adresa hubu / ovladače (6 hex, volitelné)</label>
-    <input id="sHex" placeholder="ee940b">
+    <input id="sHex" placeholder="420001">
     <div class="row" style="margin-top:10px"><button onclick="saveKey()">Uložit klíč</button></div>
   </div>
   <div id="mKey" class="msg"></div>

@@ -1,0 +1,42 @@
+# iohc-matter (v2.0) — Matter Bridge pro Somfy io-homecontrol 2W (Heltec Wireless Paper)
+
+Nativní Matter-over-Wi-Fi Bridge pro **Heltec Wireless Paper v1.1 / v1.1.1 / v1.2** (ESP32-S3FN8 + SX1262 + 2.13" E-Ink), který vystaví až **16 zařízení Somfy io-homecontrol 2W** (venkovní žaluzie s náklonem, rolety, screeny, markýzy) jako **nativní Matter Bridge** (`Aggregator` + dynamické `BridgedNode` + `WindowCovering`) — **bez editace zdrojového kódu a bez USB konzole**.
+
+## Architektura
+- **Dvoufázový boot pro ESP32-S3 bez PSRAM:**
+  - **Setup mód:** WPA2-PSK Captive Portal AP (`SomfyBridge-XXXX` s náhodným 8znakovým heslem v QR kódu na displeji) + webový průvodce. Matter neběží → ~200 KB volné RAM.
+  - **Matter Bridge mód:** Captive Portal ani web server se nespouští (0 B RAM), BLE RAM se uvolní ihned po startu, `WIFI_PS_NONE` pro nízkou latenci.
+- **Vyhrazený FreeRTOS RF task (`iohc_rf`):** 868 MHz retransmise a polly nikdy neblokují tlačítko `PRG`, displej ani sériovou konzoli; přístup k SX1262 a stavovým snímkům je chráněn mutexem a spinlockem.
+- **Hardwarový Task Watchdog (30 s TWDT):** hlídá jak `loopTask`, tak `iohc_rf`.
+- **Nulová alokace `String` v hlavní smyčce:** stabilní paměť bez fragmentace heapu.
+- **Autodetekce E-Ink panelu:** `LCMEN2R13EFC1` (v1.1) vs. `E0213A367` (v1.1.1/v1.2) se detekuje automaticky při startu.
+
+## Struktura zdrojových kódů
+- `src/iohc_codec.h` — čisté přenositelné pomocné funkce bez Arduino závislostí (UTF-8, hex, JSON escape, Somfy `0x04`/`0x71` parser).
+- `src/iohc_crypto.{h,cpp}` — CRC-16 (`0x8408`), UART air kodek, AES-128 2W HMAC / Key Transfer + boot self-test.
+- `src/iohc_store.{h,cpp}` — NVS persistence (Wi-Fi, 2W klíč, seznam motorů).
+- `src/iohc_rf.{h,cpp}` — SX1262 868 MHz engine, FreeRTOS task, fronta příkazů, pasivní sniffer a záchranný periodický poll.
+- `src/setup_portal.{h,cpp}` — WPA2 Captive Portal + mobilní webový průvodce.
+- `src/heltec_matter_ui.{h,cpp}` — 2.13" E-Ink rozhraní a gesta tlačítka `PRG`.
+- `src/main.cpp` — Matter Aggregator/BridgedNode integrace, Wi-Fi STA s backoffem, sériová konzole.
+- `test/test_core.cpp` — hostitelské C++17 unit testy protokolu, kryptografie a kodeku.
+
+## Kompilace, testy a nahrání
+
+```bash
+# Hostitelské unit testy (macOS / Linux)
+clang++ -std=c++17 -Wall -Wextra -Werror -Iiohc-matter/src \
+  iohc-matter/test/test_core.cpp iohc-matter/src/iohc_crypto.cpp -o /tmp/test_iohc && /tmp/test_iohc
+
+# Kompilace a nahrání na Heltec Wireless Paper
+pio run -d iohc-matter -t upload
+```
+
+## Ovládání tlačítkem `PRG` (GPIO 0)
+- **1× krátký stisk:** přepíná obrazovky (`Přehled` → výběr dlaždic v `Rychlém ovládání` → `Diagnostika & Stav` → zpět na `Přehled`; po 45 s se vrátí na přehled).
+- **2× rychlý stisk:** na `Přehledu`/`Diagnostice` načte stav všech žaluzií; v `Rychlém ovládání` spustí vybranou scénu.
+- **Stisk 2 s (LED 2× blikne):** přepne do **Setup módu** (WPA2 Captive Portal — bez ztráty Matter spárování).
+- **Stisk 6 s (LED 5× blikne):** zruší Matter spárování (`Matter.decommission()`).
+
+## Sériová konzole (115200 baud)
+`status`, `setup`, `matter`, `wifi <ssid> <pass>`, `wifi_clear`, `set_key <32hex> [6hex]`, `gen_key`, `extract`, `scan`, `pair`, `devs`, `add_dev <6hex> <tilt|lift|awning> <label>`, `del_dev <6hex>`, `poll`, `decommission`, `reboot`.

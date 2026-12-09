@@ -26,6 +26,8 @@ bool hasSrcAddr = false;
 char wifiSsid[33] = "";
 char wifiPass[65] = "";
 char otaManifestUrl[160] = "";
+bool autoOtaEnabled = true;
+uint32_t lastOtaCheckDay = 0;
 
 #ifndef DEFAULT_OTA_MANIFEST_URL
 #define DEFAULT_OTA_MANIFEST_URL ""
@@ -39,6 +41,8 @@ void loadAll() {
   wifiSsid[0] = '\0';
   wifiPass[0] = '\0';
   snprintf(otaManifestUrl, sizeof(otaManifestUrl), "%s", DEFAULT_OTA_MANIFEST_URL);
+  autoOtaEnabled = true;
+  lastOtaCheckDay = 0;
 
   if (!prefs.begin("iohc", true)) return;
 
@@ -65,6 +69,12 @@ void loadAll() {
   if (prefs.isKey("otaurl")) {
     prefs.getString("otaurl", otaManifestUrl, sizeof(otaManifestUrl));
     otaManifestUrl[sizeof(otaManifestUrl) - 1] = '\0';
+  }
+  if (prefs.isKey("autoota")) {
+    autoOtaEnabled = prefs.getBool("autoota", true);
+  }
+  if (prefs.isKey("otaday")) {
+    lastOtaCheckDay = prefs.getULong("otaday", 0);
   }
 
   size_t blobLen = prefs.isKey("devs") ? prefs.getBytesLength("devs") : 0;
@@ -142,6 +152,24 @@ bool saveOtaUrl(const char *url) {
   else prefs.putString("otaurl", url);
   prefs.end();
   memcpy(otaManifestUrl, url, len + 1);
+  return true;
+}
+
+bool saveAutoOta(bool enabled) {
+  Preferences prefs;
+  if (!prefs.begin("iohc", false)) return false;
+  prefs.putBool("autoota", enabled);
+  prefs.end();
+  autoOtaEnabled = enabled;
+  return true;
+}
+
+bool saveLastOtaCheckDay(uint32_t yyyymmdd) {
+  Preferences prefs;
+  if (!prefs.begin("iohc", false)) return false;
+  prefs.putULong("otaday", yyyymmdd);
+  prefs.end();
+  lastOtaCheckDay = yyyymmdd;
   return true;
 }
 

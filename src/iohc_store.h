@@ -38,12 +38,16 @@ extern bool hasSrcAddr;
 extern char wifiSsid[33];
 extern char wifiPass[65];
 extern char otaManifestUrl[160];
+extern bool autoOtaEnabled;
+extern uint32_t lastOtaCheckDay;  // YYYYMMDD persisted in NVS to prevent 01:00 reboot loops
 
 void loadAll();
 bool saveKeyAndSrc();
 bool saveWifi(const char *ssid, const char *pass);
 void clearWifi();
 bool saveOtaUrl(const char *url);
+bool saveAutoOta(bool enabled);
+bool saveLastOtaCheckDay(uint32_t yyyymmdd);
 bool saveDevices();
 int findDevice(const uint8_t dst[3]);
 bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,

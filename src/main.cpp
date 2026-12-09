@@ -13,7 +13,9 @@
 #include <esp_wifi.h>
 #include <esp_log.h>
 #include <esp_heap_caps.h>
+#include <esp_mac.h>
 #include <esp_task_wdt.h>
+#include <time.h>
 #include <string.h>
 #include <stdio.h>
 #include "board_config.h"
@@ -28,6 +30,8 @@
 static constexpr const char *FW_VERSION = "iohc-matter-2.0.0";
 static constexpr uint32_t FW_VERSION_NUM = 200;
 static constexpr uint32_t TWDT_TIMEOUT_MS = 30000UL;
+static constexpr const char *TZ_EUROPE_PRAGUE = "CET-1CEST,M3.5.0/2,M10.5.0/3";
+static constexpr int NIGHTLY_OTA_HOUR = 1;  // 01:00 local time (Europe/Prague)
 
 // Up to 16 dynamic Matter WindowCovering endpoints (only blindCount endpoints are initialized).
 static MatterWindowCovering matterBlinds[iohc_rf::MAX_BLINDS];
@@ -53,6 +57,9 @@ static volatile bool bleRamReclaimed = false;
 static uint32_t matterStartedMs = 0;
 static volatile uint32_t wifiReconnectAtMs = 0;
 static volatile uint32_t wifiBackoffMs = 1000UL;
+static bool sntpStarted = false;
+static uint32_t lastNightlyCheckMs = 0;
+static uint16_t nightlyJitterSec = 0;
 
 // Cached Matter onboarding codes (populated once after Matter.begin() -> zero heap in loop/UI)
 static char cachedManualCode[24] = "";
@@ -102,6 +109,56 @@ static void serviceWifiReconnect() {
     wifiReconnectAtMs = 0;
     esp_wifi_connect();
   }
+}
+
+static void startSntpOnce() {
+  if (sntpStarted) return;
+  sntpStarted = true;
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  nightlyJitterSec = (uint16_t)(mac[5] % 180);  // Spread fleet across 01:00:00..01:02:59
+  configTzTime(TZ_EUROPE_PRAGUE, "pool.ntp.org", "time.google.com");
+}
+
+static bool getLocalTimeValid(struct tm &out) {
+  time_t now = time(nullptr);
+  if (now < 1735689600) return false;  // Before 2025-01-01 -> SNTP not synced yet
+  localtime_r(&now, &out);
+  return (out.tm_year + 1900) >= 2025;
+}
+
+static void serviceNightlyOta() {
+  if (!iohc_store::autoOtaEnabled || !iohc_store::otaManifestUrl[0]) return;
+  if (!wifiIsConnected() || !matterBootDone) return;
+  uint32_t nowMs = millis();
+  if ((nowMs - bootMs) < 60000UL) return;  // Never trigger during first minute after boot
+  if ((nowMs - lastNightlyCheckMs) < 10000UL) return;
+  lastNightlyCheckMs = nowMs;
+
+  struct tm ti{};
+  if (!getLocalTimeValid(ti)) return;
+  if (ti.tm_hour != NIGHTLY_OTA_HOUR || ti.tm_min >= 10) return;
+  if ((uint16_t)(ti.tm_min * 60 + ti.tm_sec) < nightlyJitterSec) return;
+
+  uint32_t today = (uint32_t)(ti.tm_year + 1900) * 10000UL +
+                   (uint32_t)(ti.tm_mon + 1) * 100UL +
+                   (uint32_t)ti.tm_mday;
+  if (iohc_store::lastOtaCheckDay == today) return;
+
+  // Don't interrupt if any blind is currently moving
+  iohc_rf::BlindInfo snap[iohc_rf::MAX_BLINDS];
+  uint8_t cnt = iohc_rf::getAllBlindsSnapshot(snap, iohc_rf::MAX_BLINDS);
+  for (uint8_t i = 0; i < cnt; i++) {
+    if (snap[i].state == 4) return;
+  }
+
+  // Persist today's date BEFORE rebooting so an up-to-date check never loops
+  iohc_store::saveLastOtaCheckDay(today);
+  iohc_store::setForceOta(true, false);
+  Serial.printf("{\"evt\":\"nightly_ota\",\"day\":%lu,\"time\":\"%02d:%02d:%02d\",\"rebooting\":true}\n",
+                (unsigned long)today, ti.tm_hour, ti.tm_min, ti.tm_sec);
+  delay(200);
+  ESP.restart();
 }
 
 static void startWifiSta() {
@@ -491,11 +548,18 @@ static void startMatterStack() {
 }
 
 static void printStatus() {
-  char srcHex[8], ip[20], escSsid[80], escOta[192];
+  char srcHex[8], ip[20], escSsid[80], escOta[192], timeStr[24];
   iohc_codec::toHexBuf(iohc_rf::getSrcAddr(), 3, srcHex, sizeof(srcHex));
   matterGetIpStr(ip, sizeof(ip));
   iohc_codec::jsonEscapeBuf(iohc_store::wifiSsid, escSsid, sizeof(escSsid));
   iohc_codec::jsonEscapeBuf(iohc_store::otaManifestUrl, escOta, sizeof(escOta));
+  struct tm ti{};
+  if (getLocalTimeValid(ti)) {
+    snprintf(timeStr, sizeof(timeStr), "%04d-%02d-%02d %02d:%02d:%02d",
+             ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec);
+  } else {
+    timeStr[0] = '\0';
+  }
 
   Serial.printf("{\"fw\":\"%s\",\"fw_ver\":%lu,\"board\":\"%s\",\"panel\":\"%s\",\"mode\":\"%s\",\"has_key\":%s,\"src\":\"%s\",\"devs\":%u,"
                 "\"matter_started\":%s,\"commissioned\":%s,\"connected\":%s,\"fabrics\":%u,\"ip\":\"%s\"",
@@ -508,8 +572,11 @@ static void printStatus() {
                 matterIsConnected() ? "true" : "false",
                 (unsigned)cachedFabricCount,
                 inSetupMode ? "192.168.4.1" : ip);
-  Serial.printf(",\"manual_code\":\"%s\",\"qr_payload\":\"%s\",\"ota_url\":\"%s\",\"free_heap\":%u,\"max_block\":%u",
+  Serial.printf(",\"manual_code\":\"%s\",\"qr_payload\":\"%s\",\"ota_url\":\"%s\",\"auto_ota\":%s,\"last_ota_day\":%lu,\"time\":\"%s\",\"free_heap\":%u,\"max_block\":%u",
                 cachedManualCode, cachedQrPayload, escOta,
+                iohc_store::autoOtaEnabled ? "true" : "false",
+                (unsigned long)iohc_store::lastOtaCheckDay,
+                timeStr,
                 (unsigned)ESP.getFreeHeap(),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   if (inSetupMode) {
@@ -581,6 +648,14 @@ static void handleSerialLine(char *rawLine) {
     char escUrl[192];
     iohc_codec::jsonEscapeBuf(iohc_store::otaManifestUrl, escUrl, sizeof(escUrl));
     Serial.printf("{\"ok\":%s,\"cmd\":\"ota_url\",\"url\":\"%s\"}\n", ok ? "true" : "false", escUrl);
+    return;
+  }
+  if (strncmp(line, "auto_ota ", 9) == 0) {
+    char *v = trimInPlace(line + 9);
+    bool en = (strcmp(v, "1") == 0 || strcmp(v, "on") == 0 || strcmp(v, "true") == 0);
+    bool ok = iohc_store::saveAutoOta(en);
+    Serial.printf("{\"ok\":%s,\"cmd\":\"auto_ota\",\"enabled\":%s}\n",
+                  ok ? "true" : "false", iohc_store::autoOtaEnabled ? "true" : "false");
     return;
   }
   if (strcmp(line, "ota_update") == 0 || strcmp(line, "ota_force") == 0) {
@@ -773,7 +848,7 @@ static void handleSerialLine(char *rawLine) {
     heltec_ui::markDirty(true, false);
     return;
   }
-  Serial.println("{\"ok\":false,\"help\":\"status | setup | matter | wifi <ssid> <pass> | set_key <32hex> [6hex] | gen_key | extract | scan | pair | devs | add_dev | del_dev | poll | ota_url <url> | ota_update | ota_force | ota_query | decommission | reboot\"}");
+  Serial.println("{\"ok\":false,\"help\":\"status | setup | matter | wifi <ssid> <pass> | set_key <32hex> [6hex] | gen_key | extract | scan | pair | devs | add_dev | del_dev | poll | ota_url <url|clear> | auto_ota <on|off> | ota_update | ota_force | ota_query | decommission | reboot\"}");
 }
 
 static char serialBuf[196];
@@ -873,6 +948,7 @@ void setup() {
 
   if (wifiIsConnected()) {
     lastWifiConnState = true;
+    startSntpOnce();
     char ip[20];
     matterGetIpStr(ip, sizeof(ip));
     Serial.printf("[WIFI] Connected! IP=%s\n", ip);
@@ -907,6 +983,7 @@ void loop() {
     bool connectedNow = wifiIsConnected();
     if (connectedNow && !matterBootDone) {
       lastWifiConnState = true;
+      startSntpOnce();
       char ip[20];
       matterGetIpStr(ip, sizeof(ip));
       Serial.printf("[WIFI] Connected! IP=%s — starting Matter...\n", ip);
@@ -967,5 +1044,6 @@ void loop() {
   }
 
   heltec_ui::loop();
+  serviceNightlyOta();
   delay(2);
 }

@@ -48,7 +48,7 @@ python3 iohc-matter/scripts/make_ota_release.py \
    `-DDEFAULT_OTA_MANIFEST_URL=\"https://github.com/OWNER/REPO/releases/latest/download/manifest.json\"`
    (nebo ji uživatel zadá v Setup Portálu / sériovým příkazem `ota_url <url>`).
 2. Při vydání nové verze zvyš `FW_VERSION_NUM` a `FW_VERSION` v `src/main.cpp`, přelož `pio run -d iohc-matter`, zabal release skriptem `scripts/make_ota_release.py` a nahraj `firmware.bin` + `manifest.json` do GitHub Release.
-3. Uživatel v Setup Portálu (`PRG 2 s`) klikne na **Aktualizovat z webu** (nebo zadá `ota_update` přes USB) → Heltec se restartuje do lehkého OTA módu (~220 KB volné RAM), stáhne `firmware.bin` přes HTTPS, ověří **SHA-256**, zapíše do druhého OTA slotu a restartuje se zpět do Matter módu (při pádu se bootloader automaticky vrátí k předchozí verzi). V Setup Portálu lze také nahrát lokální `firmware.bin` přímo z prohlížeče.
+3. **Automatická noční aktualizace v 01:00 (Europe/Prague přes SNTP):** pokud je nastavena `ota_url` a zapnuto `auto_ota` (výchozí: zapnuto), Heltec se každý den mezi `01:00` a `01:03` (s náhodným jitterem podle MAC a pojistkou `last_ota_day` v NVS proti smyčce, a jen pokud žádná žaluzie zrovna nejede) restartuje do lehkého OTA módu (~220 KB volné RAM), zkontroluje `manifest.json` a při novější verzi stáhne `firmware.bin` přes HTTPS, ověří **SHA-256**, zapíše do druhého OTA slotu a restartuje se zpět do Matter módu. Aktualizaci lze spustit i ručně v Setup Portálu (**Aktualizovat z webu** nebo nahráním lokálního `.bin`) či přes USB (`ota_update`).
 
 ## Ovládání tlačítkem `PRG` (GPIO 0)
 - **1× krátký stisk:** přepíná obrazovky (`Přehled` → výběr dlaždic v `Rychlém ovládání` → `Diagnostika & Stav` → zpět na `Přehled`; po 45 s se vrátí na přehled).
@@ -57,4 +57,4 @@ python3 iohc-matter/scripts/make_ota_release.py \
 - **Stisk 6 s (LED 5× blikne):** zruší Matter spárování (`Matter.decommission()`).
 
 ## Sériová konzole (115200 baud)
-`status`, `setup`, `matter`, `wifi <ssid> <pass>`, `wifi_clear`, `set_key <32hex> [6hex]`, `gen_key`, `extract`, `scan`, `pair`, `devs`, `add_dev <6hex> <tilt|lift|awning> <label>`, `del_dev <6hex>`, `poll`, `ota_url <url>`, `ota_update`, `ota_force`, `ota_query`, `decommission`, `reboot`.
+`status`, `setup`, `matter`, `wifi <ssid> <pass>`, `wifi_clear`, `set_key <32hex> [6hex]`, `gen_key`, `extract`, `scan`, `pair`, `devs`, `add_dev <6hex> <tilt|lift|awning> <label>`, `del_dev <6hex>`, `poll`, `ota_url <url|clear>`, `auto_ota <on|off>`, `ota_update`, `ota_force`, `ota_query`, `decommission`, `reboot`.

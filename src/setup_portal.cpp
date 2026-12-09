@@ -213,6 +213,10 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
   <h2><span>4. Aktualizace firmwaru (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0</span></h2>
   <label>URL manifestu (GitHub Releases / vlastní HTTP(S) server)</label>
   <input id="otaUrl" placeholder="https://example.com/iohc-matter/manifest.json">
+  <label style="display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--fg);cursor:pointer">
+    <input type="checkbox" id="otaAuto" style="width:auto" onchange="saveAutoOta(this.checked)">
+    <span>Automaticky kontrolovat a aktualizovat každý den v 01:00</span>
+  </label>
   <div class="row" style="margin-top:8px">
     <button class="sec" onclick="saveOtaUrl()">Uložit URL</button>
     <button class="warn" id="btnOtaNet" onclick="startOnlineOta()">Aktualizovat z webu</button>
@@ -285,6 +289,7 @@ async function refresh(){
   $('btnPair').disabled=!st.has_key;
   $('bFw').textContent=st.fw;
   if(st.ota_url && !$('otaUrl').value) $('otaUrl').value=st.ota_url;
+  $('otaAuto').checked=!!st.auto_ota;
   $('btnOtaNet').disabled=!(st.has_wifi && (st.ota_url || $('otaUrl').value.trim()));
   if(!editingDst) renderDevs();
   renderSniffed();
@@ -454,6 +459,10 @@ async function saveOtaUrl(){
   show('mOta',r.ok?'OTA URL uložena do NVS.':'Neplatná URL (musí začínat http:// nebo https://).');
   refresh();
 }
+async function saveAutoOta(en){
+  const r=await post('/api/ota/auto',{enabled:en?'1':'0'});
+  show('mOta',r.ok?(en?'Noční automatická kontrola (01:00) zapnuta.':'Noční automatická kontrola vypnuta.'):'Chyba uložení.');
+}
 async function startOnlineOta(){
   const url=$('otaUrl').value.trim();
   if(url){
@@ -512,7 +521,8 @@ static String buildStateJson() {
   s += "\",\"has_wifi\":"; s += iohc_store::wifiSsid[0] ? "true" : "false";
   s += ",\"wifi_ssid\":\""; s += jsonEscStr(iohc_store::wifiSsid);
   s += "\",\"ota_url\":\""; s += jsonEscStr(iohc_store::otaManifestUrl);
-  s += "\",\"has_key\":"; s += iohc_store::hasSystemKey ? "true" : "false";
+  s += "\",\"auto_ota\":"; s += iohc_store::autoOtaEnabled ? "true" : "false";
+  s += ",\"has_key\":"; s += iohc_store::hasSystemKey ? "true" : "false";
   s += ",\"src\":\""; s += iohc_codec::toHexBuf(iohc_store::srcAddr, 3, hex, sizeof(hex));
   s += "\",\"extract_state\":\""; s += iohc_rf::getExtractStateStr();
   s += "\",\"tx\":"; s += String((unsigned long)diag.txCount);
@@ -797,6 +807,12 @@ bool begin() {
     String url = server->arg("url");
     url.trim();
     bool ok = iohc_store::saveOtaUrl(url.c_str());
+    server->send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+  });
+
+  server->on("/api/ota/auto", HTTP_POST, []() {
+    String en = server->arg("enabled");
+    bool ok = iohc_store::saveAutoOta(en == "1" || en == "true");
     server->send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
   });
 

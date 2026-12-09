@@ -18,7 +18,9 @@ Nativní Matter-over-Wi-Fi Bridge pro **Heltec Wireless Paper v1.1 / v1.1.1 / v1
 - `src/iohc_rf.{h,cpp}` — SX1262 868 MHz engine, FreeRTOS task, fronta příkazů, pasivní sniffer a záchranný periodický poll.
 - `src/setup_portal.{h,cpp}` — WPA2 Captive Portal + mobilní webový průvodce.
 - `src/heltec_matter_ui.{h,cpp}` — 2.13" E-Ink rozhraní a gesta tlačítka `PRG`.
+- `src/matter_ota.{h,cpp}` — nativní Matter OTA Software Update Requestor (`0x002A` / `0x0029`, BDX, SHA-256 validace, automatický bootloader rollback).
 - `src/main.cpp` — Matter Aggregator/BridgedNode integrace, Wi-Fi STA s backoffem, sériová konzole.
+- `scripts/make_matter_ota.py` — zabalení `firmware.bin` do standardního Matter `.ota` obrazu + `.json` metadat pro Home Assistant Matter Server.
 - `test/test_core.cpp` — hostitelské C++17 unit testy protokolu, kryptografie a kodeku.
 
 ## Kompilace, testy a nahrání
@@ -28,9 +30,20 @@ Nativní Matter-over-Wi-Fi Bridge pro **Heltec Wireless Paper v1.1 / v1.1.1 / v1
 clang++ -std=c++17 -Wall -Wextra -Werror -Iiohc-matter/src \
   iohc-matter/test/test_core.cpp iohc-matter/src/iohc_crypto.cpp -o /tmp/test_iohc && /tmp/test_iohc
 
-# Kompilace a nahrání na Heltec Wireless Paper
+# Kompilace a nahrání přes USB (první nahrání s podporou Matter OTA)
 pio run -d iohc-matter -t upload
+
+# Vytvoření nativního Matter OTA balíčku pro Home Assistant Matter Server
+python3 iohc-matter/scripts/make_matter_ota.py \
+  --input iohc-matter/.pio/build/heltec_paper/firmware.bin \
+  --version 201 --version-string iohc-matter-2.0.1 --out-dir iohc-matter/dist/ota
 ```
+
+## Nativní Matter OTA přes Home Assistant
+1. Zvyš `FW_VERSION_NUM` a `FW_VERSION` v `src/main.cpp` (např. `201` / `"iohc-matter-2.0.1"`) a přelož projekt (`pio run -d iohc-matter`).
+2. Vygeneruj `.ota` + `.json` pomocí `scripts/make_matter_ota.py`.
+3. Zkopíruj oba soubory do adresáře OTA Provideru v Home Assistant Matter Serveru (`/addon_configs/core_matter_server/updates/`, případně adresáře nastaveného přes `--ota-provider-dir`) a restartuj Matter Server.
+4. V Home Assistantu se u zařízení **Zaluzie Bridge** objeví entita aktualizace firmwaru — klikni na **Aktualizovat** (Heltec stáhne firmware přes Matter BDX, ověří SHA-256, přepne OTA partition, restartuje se a po úspěšném naběhnutí potvrdí obraz; při pádu se bootloader automaticky vrátí k předchozí verzi).
 
 ## Ovládání tlačítkem `PRG` (GPIO 0)
 - **1× krátký stisk:** přepíná obrazovky (`Přehled` → výběr dlaždic v `Rychlém ovládání` → `Diagnostika & Stav` → zpět na `Přehled`; po 45 s se vrátí na přehled).

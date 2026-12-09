@@ -22,8 +22,10 @@
 #include "iohc_rf.h"
 #include "setup_portal.h"
 #include "heltec_matter_ui.h"
+#include "matter_ota.h"
 
-static constexpr const char *FW_VERSION = "iohc-matter-2.0";
+static constexpr const char *FW_VERSION = "iohc-matter-2.0.0";
+static constexpr uint32_t FW_VERSION_NUM = 200;
 static constexpr uint32_t TWDT_TIMEOUT_MS = 30000UL;
 
 // Up to 16 dynamic Matter WindowCovering endpoints (only blindCount endpoints are initialized).
@@ -374,6 +376,7 @@ static void startMatterStack() {
   });
 
   Matter.initNode();
+  matter_ota::addClustersBeforeBegin();
   esp_matter::endpoint::aggregator::config_t aggCfg{};
   esp_matter::endpoint_t *aggEp = esp_matter::endpoint::aggregator::create(
       esp_matter::node::get(), &aggCfg, esp_matter::ENDPOINT_FLAG_NONE, nullptr);
@@ -456,6 +459,7 @@ static void startMatterStack() {
   Matter.setVendorName("Somfy IO");
   Matter.setProductName("IOHC Matter Bridge");
   Matter.setDeviceName("Zaluzie Bridge");
+  Matter.setSoftwareVersion(FW_VERSION_NUM);
   Matter.setSoftwareVersionString(FW_VERSION);
 
   esp_err_t ne = esp_netif_init();
@@ -468,6 +472,7 @@ static void startMatterStack() {
   Matter.begin();
   esp_wifi_set_ps(WIFI_PS_NONE);
   if (Matter.isStackStarted()) {
+    matter_ota::startAfterBegin();
     cachedFabricCount = (uint8_t)chip::Server::GetInstance().GetFabricTable().FabricCount();
     refreshMatterOnboardingCache();
   }
@@ -558,6 +563,12 @@ static void handleSerialLine(char *rawLine) {
     uint8_t cnt = iohc_rf::getBlindCount();
     iohc_rf::enqueueSceneAll("poll");
     Serial.printf("{\"ok\":true,\"cmd\":\"poll_all\",\"count\":%u}\n", cnt);
+    return;
+  }
+  if (strcmp(line, "ota_query") == 0) {
+    bool ok = matter_ota::triggerImmediateQuery();
+    Serial.printf("{\"ok\":%s,\"cmd\":\"ota_query\",\"fw_ver\":%lu}\n",
+                  ok ? "true" : "false", (unsigned long)FW_VERSION_NUM);
     return;
   }
   if (strcmp(line, "decommission") == 0) {
@@ -738,7 +749,7 @@ static void handleSerialLine(char *rawLine) {
     heltec_ui::markDirty(true, false);
     return;
   }
-  Serial.println("{\"ok\":false,\"help\":\"status | setup | matter | wifi <ssid> <pass> | set_key <32hex> [6hex] | gen_key | extract | scan | pair | devs | add_dev | del_dev | poll | decommission | reboot\"}");
+  Serial.println("{\"ok\":false,\"help\":\"status | setup | matter | wifi <ssid> <pass> | set_key <32hex> [6hex] | gen_key | extract | scan | pair | devs | add_dev | del_dev | poll | ota_query | decommission | reboot\"}");
 }
 
 static char serialBuf[196];

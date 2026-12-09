@@ -1,6 +1,8 @@
 .pio/
 .vscode/
 .DS_Store
+dist/
 *.bin
 *.elf
+*.ota
 secrets.h

@@ -573,7 +573,7 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("DIAGNOSTICS & INFO");
-  drawRight("v2.0.1", SCR_W - 6, 5, WHITE);
+  drawRight("v2.0.2", SCR_W - 6, 5, WHITE);
 
   epd->drawRoundRect(2, 20, 122, 85, 4, BLACK);
   epd->fillRect(2, 20, 122, 13, BLACK);
@@ -741,7 +741,7 @@ void drawOtaProgress(const char *title, const char *detail, int pct) {
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("HTTP/HTTPS OTA");
-  drawRight("v2.0.1", SCR_W - 6, 5, WHITE);
+  drawRight("v2.0.2", SCR_W - 6, 5, WHITE);
 
   drawCentered(title ? title : "FIRMWARE UPDATE", SCR_W / 2, 30, BLACK);
   if (detail && detail[0]) {

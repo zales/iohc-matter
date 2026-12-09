@@ -210,7 +210,7 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
 </div>
 
 <div class="card">
-  <h2><span>4. Firmware Updates (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0.1</span></h2>
+  <h2><span>4. Firmware Updates (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0.2</span></h2>
   <label>Manifest URL (GitHub Pages / custom HTTP(S) server)</label>
   <input id="otaUrl" placeholder="https://example.com/iohc-matter/manifest.json">
   <label style="display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--fg);cursor:pointer">
@@ -517,7 +517,7 @@ static String buildStateJson() {
   String s;
   s.reserve(1400);
   s += "{\"board\":\""; s += BOARD_NAME;
-  s += "\",\"fw\":\"iohc-matter-2.0.1\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
+  s += "\",\"fw\":\"iohc-matter-2.0.2\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
   s += "\",\"has_wifi\":"; s += iohc_store::wifiSsid[0] ? "true" : "false";
   s += ",\"wifi_ssid\":\""; s += jsonEscStr(iohc_store::wifiSsid);
   s += "\",\"ota_url\":\""; s += jsonEscStr(iohc_store::otaManifestUrl);
@@ -564,7 +564,7 @@ static String buildBackupJson() {
   char hex[36];
   String s;
   s.reserve(1024);
-  s += "{\n  \"fw\": \"iohc-matter-2.0.1\",\n  \"src\": \"";
+  s += "{\n  \"fw\": \"iohc-matter-2.0.2\",\n  \"src\": \"";
   s += iohc_codec::toHexBuf(iohc_store::srcAddr, 3, hex, sizeof(hex));
   s += "\",\n  \"system_key\": \"";
   if (iohc_store::hasSystemKey) s += iohc_codec::toHexBuf(iohc_store::systemKey, 16, hex, sizeof(hex));

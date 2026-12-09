@@ -1,4 +1,4 @@
-# iohc-matter (v2.0.1) — Native Matter Bridge for Somfy io-homecontrol 2W (Heltec Wireless Paper)
+# iohc-matter (v2.0.2) — Native Matter Bridge for Somfy io-homecontrol 2W (Heltec Wireless Paper)
 
 A native Matter-over-Wi-Fi Bridge for **Heltec Wireless Paper v1.1 / v1.1.1 / v1.2** (ESP32-S3FN8 + SX1262 + 2.13" E-Ink) that exposes up to **16 Somfy io-homecontrol 2W devices** (exterior venetian blinds with tilt, roller/screen shades, awnings) as a **native Matter Bridge** (`Aggregator` + dynamic `BridgedNode` + `WindowCovering`) — **with zero source-code editing and no USB console required**.
 
@@ -44,7 +44,7 @@ pio run -e heltec_paper -t upload
 python3 scripts/make_ota_release.py \
   --input .pio/build/heltec_paper/firmware.bin \
   --factory .pio/build/heltec_paper/firmware.factory.bin \
-  --version 201 --version-string iohc-matter-2.0.1 \
+  --version 202 --version-string iohc-matter-2.0.2 \
   --base-url https://zales.github.io/iohc-matter \
   --out-dir dist/site
 ```

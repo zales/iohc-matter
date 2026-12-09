@@ -27,8 +27,8 @@
 #include "matter_ota.h"
 #include "http_ota.h"
 
-static constexpr const char *FW_VERSION = "iohc-matter-2.0.1";
-static constexpr uint32_t FW_VERSION_NUM = 201;
+static constexpr const char *FW_VERSION = "iohc-matter-2.0.2";
+static constexpr uint32_t FW_VERSION_NUM = 202;
 static constexpr uint32_t TWDT_TIMEOUT_MS = 30000UL;
 static constexpr const char *TZ_EUROPE_PRAGUE = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr int NIGHTLY_OTA_HOUR = 1;  // 01:00 local time (Europe/Prague)
@@ -194,6 +194,8 @@ static void startWifiSta() {
   strncpy((char *)wcfg.sta.ssid, iohc_store::wifiSsid, sizeof(wcfg.sta.ssid) - 1);
   strncpy((char *)wcfg.sta.password, iohc_store::wifiPass, sizeof(wcfg.sta.password) - 1);
   wcfg.sta.threshold.authmode = iohc_store::wifiPass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+  wcfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+  wcfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
 
   Serial.printf("[WIFI] Connecting to '%s' (compact esp_wifi STA)...\n", iohc_store::wifiSsid);
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
@@ -588,9 +590,11 @@ static void printStatus() {
     Serial.printf(",\"ap_ssid\":\"%s\",\"ap_pass\":\"%s\",\"extract\":\"%s\"",
                   escAp, pass, iohc_rf::getExtractStateStr());
   }
-  Serial.printf(",\"epd\":%s,\"wifi_ssid\":\"%s\",\"wifi_ok\":%s}\n",
+  wifi_ap_record_t apInfo{};
+  int wifiRssi = (wifiIsConnected() && esp_wifi_sta_get_ap_info(&apInfo) == ESP_OK) ? (int)apInfo.rssi : 0;
+  Serial.printf(",\"epd\":%s,\"wifi_ssid\":\"%s\",\"wifi_ok\":%s,\"wifi_rssi\":%d}\n",
                 heltec_ui::isReady() ? "true" : "false",
-                escSsid, wifiIsConnected() ? "true" : "false");
+                escSsid, wifiIsConnected() ? "true" : "false", wifiRssi);
 }
 
 static void printDevices() {
@@ -900,7 +904,14 @@ void setup() {
     if (wifiIsConnected()) {
       char otaIp[20];
       matterGetIpStr(otaIp, sizeof(otaIp));
-      Serial.printf("[HTTP OTA] Wi-Fi connected! IP=%s\n", otaIp);
+      wifi_ap_record_t ap{};
+      if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        Serial.printf("[HTTP OTA] Wi-Fi connected! IP=%s rssi=%d dBm ch=%u bssid=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                      otaIp, (int)ap.rssi, (unsigned)ap.primary,
+                      ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5]);
+      } else {
+        Serial.printf("[HTTP OTA] Wi-Fi connected! IP=%s\n", otaIp);
+      }
       // Brief settle delay for router ARP/DNS before opening TLS
       for (int i = 0; i < 10; i++) {
         esp_task_wdt_reset();

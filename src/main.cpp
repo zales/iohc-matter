@@ -576,6 +576,7 @@ static void handleSerialLine(char *rawLine) {
   }
   if (strncmp(line, "ota_url ", 8) == 0) {
     char *url = trimInPlace(line + 8);
+    if (strcmp(url, "clear") == 0) url = (char *)"";
     bool ok = iohc_store::saveOtaUrl(url);
     char escUrl[192];
     iohc_codec::jsonEscapeBuf(iohc_store::otaManifestUrl, escUrl, sizeof(escUrl));
@@ -831,13 +832,13 @@ void setup() {
     return;
   }
 
-  // 2. Start 868 MHz Somfy io-homecontrol radio + dedicated FreeRTOS RF task
+  // 2. Initialize 868 MHz Somfy io-homecontrol radio hardware
+  // (Defer starting the 4 KB FreeRTOS RF task in Matter mode until after BLE RAM reclaim
+  //  so Matter.begin() / CASEServer has maximum contiguous DRAM headroom!)
   iohc_rf::setStatusCallback(handleBlindRfStatus);
   iohc_rf::setKeyExtractedCallback([]() { heltec_ui::markDirty(true, false); });
   if (!iohc_rf::begin()) {
     Serial.println("{\"evt\":\"fatal\",\"err\":\"sx1262_init_failed\"}");
-  } else if (!iohc_rf::startTask()) {
-    Serial.println("{\"evt\":\"fatal\",\"err\":\"rf_task_create_failed\"}");
   }
 
   // 3. Determine whether to boot into Captive Portal Setup Mode or Production Matter Bridge Mode
@@ -846,6 +847,9 @@ void setup() {
   inSetupMode = forcedSetup || needsOnboarding;
 
   if (inSetupMode) {
+    if (!iohc_rf::startTask()) {
+      Serial.println("{\"evt\":\"fatal\",\"err\":\"rf_task_create_failed\"}");
+    }
     setup_portal::setStateChangedCallback([]() { heltec_ui::markDirty(true, false); });
     setup_portal::begin();
     heltec_ui::begin();
@@ -922,6 +926,9 @@ void loop() {
 
   if (!heltec_ui::isReady() && matterBootDone &&
       (bleRamReclaimed || (millis() - matterStartedMs) > 6000UL)) {
+    if (!iohc_rf::startTask()) {
+      Serial.println("{\"evt\":\"fatal\",\"err\":\"rf_task_create_failed\"}");
+    }
     heltec_ui::begin();
     heltec_ui::markDirty(true, true);
   }

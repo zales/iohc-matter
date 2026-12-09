@@ -152,33 +152,47 @@ Result runUpdate(const char *manifestUrl, uint32_t currentVersion, bool forceIns
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   if (cb) cb("CHECKING UPDATE", "Fetching manifest...", 5);
 
-  // 1. Download manifest.json
+  // 1. Download manifest.json (IPv4 + up to 3 attempts on transient DNS/network hiccups)
   ManifestFetchCtx mctx{};
-  mctx.buf[0] = '\0';
+  esp_err_t merr = ESP_FAIL;
+  int mStatus = 0;
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    memset(&mctx, 0, sizeof(mctx));
+    esp_http_client_config_t mcfg{};
+    mcfg.url = manifestUrl;
+    mcfg.event_handler = onManifestHttpEvent;
+    mcfg.user_data = &mctx;
+    mcfg.crt_bundle_attach = esp_crt_bundle_attach;
+    mcfg.addr_type = HTTP_ADDR_TYPE_INET;
+    mcfg.timeout_ms = 15000;
+    mcfg.buffer_size = 4096;
+    mcfg.buffer_size_tx = 1536;
+    mcfg.max_redirection_count = 5;
 
-  esp_http_client_config_t mcfg{};
-  mcfg.url = manifestUrl;
-  mcfg.event_handler = onManifestHttpEvent;
-  mcfg.user_data = &mctx;
-  mcfg.crt_bundle_attach = esp_crt_bundle_attach;
-  mcfg.timeout_ms = 15000;
-  mcfg.buffer_size = 4096;
-  mcfg.buffer_size_tx = 1536;
-  mcfg.max_redirection_count = 5;
+    esp_http_client_handle_t mclient = esp_http_client_init(&mcfg);
+    if (!mclient) {
+      if (cb) cb("OTA ERROR", "HTTP init failed", -1);
+      return Result::ERR_MANIFEST_HTTP;
+    }
+    feedWdt();
+    merr = esp_http_client_perform(mclient);
+    mStatus = esp_http_client_get_status_code(mclient);
+    esp_http_client_cleanup(mclient);
 
-  esp_http_client_handle_t mclient = esp_http_client_init(&mcfg);
-  if (!mclient) {
-    if (cb) cb("OTA ERROR", "HTTP init failed", -1);
-    return Result::ERR_MANIFEST_HTTP;
+    if (merr == ESP_OK && mStatus == 200 && !mctx.overflow && mctx.len > 0) {
+      break;
+    }
+    Serial.printf("[HTTP OTA] Manifest attempt %d/3 failed: err=0x%x http=%d len=%u\n",
+                  attempt, (unsigned)merr, mStatus, (unsigned)mctx.len);
+    if (attempt < 3) {
+      for (int i = 0; i < 30; i++) {
+        feedWdt();
+        delay(50);
+      }
+    }
   }
-  feedWdt();
-  esp_err_t merr = esp_http_client_perform(mclient);
-  int mStatus = esp_http_client_get_status_code(mclient);
-  esp_http_client_cleanup(mclient);
 
   if (merr != ESP_OK || mStatus != 200 || mctx.overflow || mctx.len == 0) {
-    Serial.printf("[HTTP OTA] Manifest fetch failed: err=0x%x http=%d len=%u\n",
-                  (unsigned)merr, mStatus, (unsigned)mctx.len);
     char msg[32];
     snprintf(msg, sizeof(msg), "HTTP %d (err 0x%x)", mStatus, (unsigned)merr);
     if (cb) cb("OTA ERROR", msg, -1);
@@ -206,7 +220,7 @@ Result runUpdate(const char *manifestUrl, uint32_t currentVersion, bool forceIns
     return Result::UP_TO_DATE;
   }
 
-  // 3. Stream firmware.bin into inactive OTA partition
+  // 3. Stream firmware.bin into inactive OTA partition (IPv4 + up to 2 attempts)
   const esp_partition_t *part = esp_ota_get_next_update_partition(nullptr);
   if (!part) {
     Serial.println("[HTTP OTA] No inactive OTA partition!");
@@ -215,37 +229,57 @@ Result runUpdate(const char *manifestUrl, uint32_t currentVersion, bool forceIns
   }
 
   FirmwareStreamCtx fctx{};
-  fctx.partition = part;
-  fctx.expectedSize = man.size;
-  fctx.cb = cb;
-  fctx.verLabel = verLabel;
+  esp_err_t ferr = ESP_FAIL;
+  int fStatus = 0;
+  for (int attempt = 1; attempt <= 2; attempt++) {
+    fctx = FirmwareStreamCtx{};
+    fctx.partition = part;
+    fctx.expectedSize = man.size;
+    fctx.cb = cb;
+    fctx.verLabel = verLabel;
 
-  if (cb) cb("DOWNLOADING FW", verLabel, 0);
+    if (cb) cb("DOWNLOADING FW", verLabel, 0);
 
-  esp_http_client_config_t fcfg{};
-  fcfg.url = man.url;
-  fcfg.event_handler = onFirmwareHttpEvent;
-  fcfg.user_data = &fctx;
-  fcfg.crt_bundle_attach = esp_crt_bundle_attach;
-  fcfg.timeout_ms = 25000;
-  fcfg.buffer_size = 4096;
-  fcfg.buffer_size_tx = 1536;
-  fcfg.max_redirection_count = 5;
+    esp_http_client_config_t fcfg{};
+    fcfg.url = man.url;
+    fcfg.event_handler = onFirmwareHttpEvent;
+    fcfg.user_data = &fctx;
+    fcfg.crt_bundle_attach = esp_crt_bundle_attach;
+    fcfg.addr_type = HTTP_ADDR_TYPE_INET;
+    fcfg.timeout_ms = 25000;
+    fcfg.buffer_size = 4096;
+    fcfg.buffer_size_tx = 1536;
+    fcfg.max_redirection_count = 5;
 
-  esp_http_client_handle_t fclient = esp_http_client_init(&fcfg);
-  if (!fclient) {
-    if (cb) cb("OTA ERROR", "HTTP init failed", -1);
-    return Result::ERR_DOWNLOAD;
+    esp_http_client_handle_t fclient = esp_http_client_init(&fcfg);
+    if (!fclient) {
+      if (cb) cb("OTA ERROR", "HTTP init failed", -1);
+      return Result::ERR_DOWNLOAD;
+    }
+
+    feedWdt();
+    ferr = esp_http_client_perform(fclient);
+    fStatus = esp_http_client_get_status_code(fclient);
+    esp_http_client_cleanup(fclient);
+
+    if (ferr == ESP_OK && fStatus == 200 && !fctx.failed && fctx.otaBegun && fctx.written >= 65536UL) {
+      break;
+    }
+    Serial.printf("[HTTP OTA] Download attempt %d/2 failed: err=0x%x http=%d written=%lu reason=%s\n",
+                  attempt, (unsigned)ferr, fStatus, (unsigned long)fctx.written, fctx.failReason);
+    if (fctx.otaBegun) {
+      esp_ota_abort(fctx.otaHandle);
+      fctx.otaBegun = false;
+    }
+    if (attempt < 2) {
+      for (int i = 0; i < 30; i++) {
+        feedWdt();
+        delay(50);
+      }
+    }
   }
 
-  feedWdt();
-  esp_err_t ferr = esp_http_client_perform(fclient);
-  int fStatus = esp_http_client_get_status_code(fclient);
-  esp_http_client_cleanup(fclient);
-
   if (ferr != ESP_OK || fStatus != 200 || fctx.failed || !fctx.otaBegun || fctx.written < 65536UL) {
-    Serial.printf("[HTTP OTA] Download failed: err=0x%x http=%d written=%lu reason=%s\n",
-                  (unsigned)ferr, fStatus, (unsigned long)fctx.written, fctx.failReason);
     if (fctx.otaBegun) esp_ota_abort(fctx.otaHandle);
     if (cb) cb("OTA ERROR", fctx.failReason[0] ? fctx.failReason : "Download failed", -1);
     return Result::ERR_DOWNLOAD;

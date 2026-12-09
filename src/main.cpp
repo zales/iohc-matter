@@ -38,6 +38,7 @@ static MatterWindowCovering matterBlinds[iohc_rf::MAX_BLINDS];
 static const MatterWindowCovering::PositionCalibration CALIB_PCT = {.open = 0, .closed = 100};
 
 static bool inSetupMode = false;
+static bool inOtaMode = false;
 static volatile bool matterSyncNeeded[iohc_rf::MAX_BLINDS] = {false};
 static volatile bool matterStateEvent = false;
 static volatile bool syncingFromRf = false;
@@ -86,7 +87,7 @@ static void onStaWifiEvent(void *arg, esp_event_base_t base, int32_t id, void *d
       esp_wifi_set_ps(WIFI_PS_NONE);
       wifiReconnectAtMs = 0;
       wifiBackoffMs = 1000UL;
-      if (staNetif) esp_netif_create_ip6_linklocal(staNetif);
+      if (staNetif && !inOtaMode) esp_netif_create_ip6_linklocal(staNetif);
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
       staGotIp = false;
       wifi_event_sta_disconnected_t *ev = (wifi_event_sta_disconnected_t *)data;
@@ -882,9 +883,10 @@ void setup() {
   // 1. Load persistent configuration (Wi-Fi, Somfy 2W key/src, OTA URL, dynamic device list)
   iohc_store::loadAll();
 
-  // 1b. Dedicated Lightweight HTTP/HTTPS OTA Mode (~220 KB free DRAM — neither Matter nor Portal loaded!)
+  // 1b. Dedicated Lightweight HTTP/HTTPS OTA Mode (~147 KB free DRAM — neither Matter nor Portal loaded!)
   bool forceOtaInstall = false;
   if (iohc_store::consumeForceOta(forceOtaInstall) && wifiHasCredentials() && iohc_store::otaManifestUrl[0]) {
+    inOtaMode = true;
     boardPreRadioInit();
     heltec_ui::begin();
     heltec_ui::drawOtaProgress("HTTP/HTTPS OTA", "Connecting to Wi-Fi...", 0);
@@ -896,6 +898,14 @@ void setup() {
       delay(50);
     }
     if (wifiIsConnected()) {
+      char otaIp[20];
+      matterGetIpStr(otaIp, sizeof(otaIp));
+      Serial.printf("[HTTP OTA] Wi-Fi connected! IP=%s\n", otaIp);
+      // Brief settle delay for router ARP/DNS before opening TLS
+      for (int i = 0; i < 10; i++) {
+        esp_task_wdt_reset();
+        delay(50);
+      }
       http_ota::runUpdate(iohc_store::otaManifestUrl, FW_VERSION_NUM, forceOtaInstall,
                           heltec_ui::drawOtaProgress);
     } else {

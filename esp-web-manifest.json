@@ -1,0 +1,17 @@
+{
+  "name": "iohc-matter (Somfy 2W Matter Bridge)",
+  "version": "iohc-matter-2.0.2",
+  "home_assistant_domain": "matter",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "firmware.factory.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

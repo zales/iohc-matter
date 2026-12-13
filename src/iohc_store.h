@@ -31,9 +31,9 @@ extern DeviceEntry devices[MAX_DEVICES];
 extern uint8_t deviceCount;
 
 extern uint8_t systemKey[16];
-extern bool hasSystemKey;
 extern uint8_t srcAddr[3];
-extern bool hasSrcAddr;
+bool hasKey();
+bool copyRadioProfile(uint8_t src[3], uint8_t *key = nullptr);
 
 extern char wifiSsid[33];
 extern char wifiPass[65];

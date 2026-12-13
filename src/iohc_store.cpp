@@ -1,5 +1,6 @@
 #include "iohc_store.h"
 #include <Arduino.h>
+#include <atomic>
 #include <Preferences.h>
 #include <esp_random.h>
 #include <string.h>
@@ -30,9 +31,10 @@ DeviceEntry devices[MAX_DEVICES];
 uint8_t deviceCount = 0;
 
 uint8_t systemKey[16] = {0};
-bool hasSystemKey = false;
+static std::atomic_bool hasSystemKey{false};
+static portMUX_TYPE profileMux = portMUX_INITIALIZER_UNLOCKED;
 uint8_t srcAddr[3] = {0x42, 0x00, 0x01};
-bool hasSrcAddr = false;
+static bool hasSrcAddr = false;
 
 char wifiSsid[33] = "";
 char wifiPass[65] = "";
@@ -129,6 +131,17 @@ void loadAll() {
   prefs.end();
 }
 
+bool hasKey() { return hasSystemKey.load(); }
+
+bool copyRadioProfile(uint8_t src[3], uint8_t *key) {
+  portENTER_CRITICAL(&profileMux);
+  memcpy(src, srcAddr, sizeof(srcAddr));
+  bool present = hasKey();
+  if (key && present) memcpy(key, systemKey, sizeof(systemKey));
+  portEXIT_CRITICAL(&profileMux);
+  return present;
+}
+
 bool saveKeyAndSrc(const uint8_t key[16], const uint8_t src[3]) {
   RadioProfile profile{};
   memcpy(profile.key, key, sizeof(profile.key));
@@ -138,9 +151,11 @@ bool saveKeyAndSrc(const uint8_t key[16], const uint8_t src[3]) {
   bool ok = prefs.putBytes("radio", &profile, sizeof(profile)) == sizeof(profile);
   prefs.end();
   if (!ok) return false;
+  portENTER_CRITICAL(&profileMux);
   memcpy(systemKey, profile.key, sizeof(systemKey));
   memcpy(srcAddr, profile.src, sizeof(srcAddr));
   hasSystemKey = hasSrcAddr = true;
+  portEXIT_CRITICAL(&profileMux);
   return true;
 }
 

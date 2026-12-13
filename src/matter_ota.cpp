@@ -1,4 +1,5 @@
 #include "matter_ota.h"
+#include "ota_gate.h"
 #include <Arduino.h>
 #include <Matter.h>
 #include <esp_ota_ops.h>
@@ -23,8 +24,7 @@
 
 namespace matter_ota {
 
-static volatile bool gUpdating = false;
-static volatile uint8_t gProgressPct = 0;
+static std::atomic<uint8_t> gProgressPct{0};
 static bool gClustersAdded = false;
 static bool gStarted = false;
 
@@ -36,29 +36,36 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
   void SetOTADownloader(chip::OTADownloader *downloader) { mDownloader = downloader; }
 
   CHIP_ERROR PrepareDownload() override {
-    return chip::DeviceLayer::PlatformMgr().ScheduleWork(HandlePrepareDownload, reinterpret_cast<intptr_t>(this));
+    if (!mDownloader || !otaGate.acquire(OtaGate::Owner::Matter)) return CHIP_ERROR_BUSY;
+    gProgressPct = 0;
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(HandlePrepareDownload, reinterpret_cast<intptr_t>(this));
+    if (err != CHIP_NO_ERROR) otaGate.release(OtaGate::Owner::Matter);
+    return err;
   }
 
   CHIP_ERROR Finalize() override {
-    return chip::DeviceLayer::PlatformMgr().ScheduleWork(HandleFinalize, reinterpret_cast<intptr_t>(this));
+    return ScheduleTransferWork(HandleFinalize);
   }
 
   CHIP_ERROR Apply() override {
-    return chip::DeviceLayer::PlatformMgr().ScheduleWork(HandleApply, reinterpret_cast<intptr_t>(this));
+    return ScheduleTransferWork(HandleApply);
   }
 
   CHIP_ERROR Abort() override {
-    return chip::DeviceLayer::PlatformMgr().ScheduleWork(HandleAbort, reinterpret_cast<intptr_t>(this));
+    if (!otaGate.matterActive()) return CHIP_NO_ERROR;
+    return ScheduleTransferWork(HandleAbort);
   }
 
   CHIP_ERROR ProcessBlock(chip::ByteSpan &block) override {
+    if (!mOtaActive) return CHIP_ERROR_INCORRECT_STATE;
     if (block.empty()) {
       return CHIP_NO_ERROR;
     }
     if (!SetBlock(block)) {
+      CleanupOta(true);
       return CHIP_ERROR_NO_MEMORY;
     }
-    return chip::DeviceLayer::PlatformMgr().ScheduleWork(HandleProcessBlock, reinterpret_cast<intptr_t>(this));
+    return ScheduleTransferWork(HandleProcessBlock);
   }
 
   bool IsFirstImageRun() override {
@@ -80,6 +87,13 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
   }
 
  private:
+  CHIP_ERROR ScheduleTransferWork(void (*handler)(intptr_t)) {
+    if (!otaGate.matterActive()) return CHIP_ERROR_INCORRECT_STATE;
+    CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(handler, reinterpret_cast<intptr_t>(this));
+    if (err != CHIP_NO_ERROR) CleanupOta(true);
+    return err;
+  }
+
   bool SetBlock(chip::ByteSpan &block) {
     if (block.size() > mBlockCap) {
       ReleaseBlock();
@@ -109,19 +123,18 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
     mShaActive = false;
     mHeaderParser.Clear();
     ReleaseBlock();
-    gUpdating = false;
+    mPartition = nullptr;
+    mVerified = false;
+    otaGate.release(OtaGate::Owner::Matter);
   }
 
   static void HandlePrepareDownload(intptr_t context) {
     auto *self = reinterpret_cast<EspOtaImageProcessor *>(context);
-    if (!self || !self->mDownloader) return;
+    if (!self || !self->mDownloader || !otaGate.matterActive()) return;
 
-    self->CleanupOta(true);
     self->mParams = chip::OTAImageProgress{};
     self->mHasExpectedDigest = false;
     self->mLastLoggedPct = 0;
-    gProgressPct = 0;
-    gUpdating = true;
 
     self->mPartition = esp_ota_get_next_update_partition(nullptr);
     if (!self->mPartition) {
@@ -196,7 +209,7 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
 
   static void HandleProcessBlock(intptr_t context) {
     auto *self = reinterpret_cast<EspOtaImageProcessor *>(context);
-    if (!self || !self->mDownloader) return;
+    if (!self || !self->mDownloader || !self->mOtaActive) return;
 
     chip::ByteSpan block(self->mBlockData, self->mBlockLen);
     CHIP_ERROR hdrErr = self->ProcessHeader(block);
@@ -246,7 +259,8 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
     auto *self = reinterpret_cast<EspOtaImageProcessor *>(context);
     if (!self) return;
 
-    bool ok = self->mOtaActive && self->mShaActive && self->mHasExpectedDigest;
+    bool ok = self->mOtaActive && self->mShaActive && self->mHasExpectedDigest &&
+              self->mParams.downloadedBytes == self->mParams.totalFileBytes;
     if (ok) {
       uint8_t actualDigest[32];
       chip::MutableByteSpan digestSpan(actualDigest);
@@ -274,6 +288,7 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
     }
 
     self->ReleaseBlock();
+    self->mVerified = true;
     gProgressPct = 100;
     Serial.println("[OTA] Image finalized & SHA-256 verified OK!");
   }
@@ -287,11 +302,15 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
 
   static void HandleApply(intptr_t context) {
     auto *self = reinterpret_cast<EspOtaImageProcessor *>(context);
-    if (!self || !self->mPartition) return;
+    if (!self || !self->mPartition || !self->mVerified) {
+      Serial.println("[OTA] Cannot apply an unverified image");
+      if (self) self->CleanupOta(true);
+      return;
+    }
     esp_err_t err = esp_ota_set_boot_partition(self->mPartition);
     if (err != ESP_OK) {
       Serial.printf("[OTA] esp_ota_set_boot_partition failed: 0x%x\n", (unsigned)err);
-      gUpdating = false;
+      self->CleanupOta(false);
       return;
     }
     Serial.printf("[OTA] Boot partition set to '%s' — rebooting into new firmware...\n",
@@ -302,6 +321,7 @@ class EspOtaImageProcessor : public chip::OTAImageProcessorInterface {
 
   chip::OTADownloader *mDownloader = nullptr;
   const esp_partition_t *mPartition = nullptr;
+  bool mVerified = false;
   esp_ota_handle_t mOtaHandle = 0;
   bool mOtaActive = false;
   chip::Crypto::Hash_SHA256_stream mSha;
@@ -390,7 +410,7 @@ bool triggerImmediateQuery() {
   return err == CHIP_NO_ERROR;
 }
 
-bool isUpdating() { return gUpdating; }
+bool isUpdating() { return otaGate.matterActive(); }
 uint8_t getProgressPct() { return gProgressPct; }
 
 }  // namespace matter_ota

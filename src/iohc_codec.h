@@ -209,8 +209,10 @@ static inline bool isTiltDevType(uint16_t devType) {
   return (devType == 2 || devType == 6 || devType == 7 || devType == 15 || devType == 16);
 }
 
+enum class MotorState : uint8_t { Moving = 4, Idle = 5, Offline = 0xff };
+
 struct ParsedStatus {
-  uint8_t state = 5;
+  MotorState state = MotorState::Idle;
   int8_t pos = -1;
   int8_t targetPos = -1;
   int8_t tilt = -1;
@@ -222,7 +224,7 @@ struct ParsedStatus {
 static inline bool parseStatusPayload(uint8_t cmd, const uint8_t *d, uint8_t dlen, ParsedStatus &out) {
   out = ParsedStatus{};
   if (!d) return false;
-  out.state = (dlen >= 1) ? d[0] : 5;
+  if (dlen) out.state = static_cast<MotorState>(d[0]);
 
   if (cmd == 0x04 && dlen >= 6) {
     uint16_t mpTarget = (uint16_t)(((uint16_t)d[2] << 8) | d[3]);

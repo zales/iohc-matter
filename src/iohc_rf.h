@@ -5,9 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "iohc_store.h"
+#include "iohc_codec.h"
 
 namespace iohc_rf {
 
+using iohc_codec::MotorState;
 inline constexpr uint8_t MAX_BLINDS = iohc_store::MAX_DEVICES;
 inline constexpr uint8_t MAX_SNIFFED = 16;
 
@@ -20,7 +22,7 @@ struct BlindInfo {
   int8_t tilt;         // -1 = unknown, 0..100 (HA open %: 0=closed, 100=open)
   int8_t targetPos;    // -1 = unknown, 0..100
   int8_t targetTilt;   // -1 = unknown, 0..100
-  uint8_t state;       // 4 = moving, 5 = idle, 0xff = lost contact
+  MotorState state;
   uint8_t pollFailures;
   float rssi;
   bool seen;
@@ -55,6 +57,7 @@ using KeyExtractedCallback = void (*)();
 void setStatusCallback(StatusCallback cb);
 void setKeyExtractedCallback(KeyExtractedCallback cb);
 bool begin();
+bool isReady();
 bool startTask();  // Starts dedicated Core-1 FreeRTOS RF task (non-blocking loop!)
 
 // Thread-safe command queue
@@ -63,7 +66,7 @@ bool enqueueSceneAll(const char *scene);
 
 // Thread-safe configuration & state snapshots
 bool hasKey();
-const uint8_t *getSrcAddr();
+bool generateRandomKeyAndSrc();
 bool setKeyHex(const char *keyHex, const char *srcHex = nullptr);
 void reloadFromStore();
 bool saveDiscoveredDevices(const DiscoveredDevice *found, uint8_t count);
@@ -75,14 +78,14 @@ uint8_t getSniffedSnapshot(DiscoveredDevice *out, uint8_t maxOut);
 DiagStats getDiagStats();
 
 // Mutex-guarded RF onboarding & direct test primitives (safe to call from Setup Portal / Serial)
-uint8_t scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut);
+bool scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut, uint8_t &count);
 bool pairNewDevice(DiscoveredDevice &outDev);
 bool testCommandByDst(const uint8_t dst[3], const char *action);
 bool testPosByDst(const uint8_t dst[3], int openPct);
 bool testTiltByDst(const uint8_t dst[3], int openPct);
 
 // Non-blocking 2W Key Extraction responder
-void armKeyExtract(uint32_t windowMs = 120000UL);
+bool armKeyExtract(uint32_t windowMs = 120000UL);
 void disarmKeyExtract();
 const char *getExtractStateStr();
 

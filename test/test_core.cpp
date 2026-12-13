@@ -1,12 +1,18 @@
-// Host C++17 unit test suite for iohc-matter pure protocol, crypto, and codec modules.
-// Run: clang++ -std=c++17 -Wall -Wextra -Werror -Isrc test/test_core.cpp src/iohc_crypto.cpp -o /tmp/test_iohc && /tmp/test_iohc
+// Portable protocol, scheduling and bridge simulations. No physical radio or Matter stack.
+// Run: clang++ -std=c++17 -Wall -Wextra -Werror -Isrc test/test_core.cpp src/iohc_crypto.cpp src/iohc_frame.cpp -o /tmp/test_iohc && /tmp/test_iohc
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include "iohc_codec.h"
 #include "iohc_crypto.h"
+#include "iohc_frame.h"
 #include "iohc_jobs.h"
+#include "ota_gate.h"
+#include "prg_button.h"
+#include "radio_startup.h"
+#include "reachability.h"
 
 static int g_passed = 0;
 static int g_failed = 0;
@@ -62,7 +68,7 @@ static void testCryptoAndFraming() {
 
   iohc::Frame rx{};
   size_t rawDecLen = 0;
-  EXPECT_TRUE(iohc::decodeAirFrame(air, airLen, rawDec, rawDecLen, rx));
+  EXPECT_TRUE(iohc::decodeAirFrame(air, airLen, rawDec, sizeof(rawDec), rawDecLen, rx));
   EXPECT_EQ(rawDecLen, rawLen);
   EXPECT_EQ(rx.cmd, 0x00);
   EXPECT_EQ(rx.dataLen, 6u);
@@ -76,18 +82,24 @@ static void testCryptoAndFraming() {
   badRaw[10] ^= 0x01;
   uint8_t badAir[64];
   size_t badAirLen = iohc::encodeAirBits(badRaw, rawLen, badAir, sizeof(badAir));
-  EXPECT_TRUE(!iohc::decodeAirFrame(badAir, badAirLen, rawDec, rawDecLen, rx));
+  EXPECT_TRUE(!iohc::decodeAirFrame(badAir, badAirLen, rawDec, sizeof(rawDec), rawDecLen, rx));
+  EXPECT_EQ(rawDecLen, 0u);
 
   // 3. Invalid UART framing (start bit != 0) must be rejected
   uint8_t brokenAir[64];
   std::memcpy(brokenAir, air, airLen);
   brokenAir[0] |= 0x80;
-  EXPECT_TRUE(!iohc::decodeAirFrame(brokenAir, airLen, rawDec, rawDecLen, rx));
+  EXPECT_TRUE(!iohc::decodeAirFrame(brokenAir, airLen, rawDec, sizeof(rawDec), rawDecLen, rx));
+  EXPECT_TRUE(!iohc::decodeAirFrame(air, airLen, rawDec, rawLen - 1, rawDecLen, rx));
+  EXPECT_TRUE(!iohc::decodeAirFrame(air, airLen - 2, rawDec, sizeof(rawDec), rawDecLen, rx));
 
   // 4. Oversized payload rejected by serializeFrame
   iohc::Frame huge{};
   huge.dataLen = 24;  // bodyLen = 1+3+3+1+24 = 32 > 31
   EXPECT_EQ(iohc::serializeFrame(huge, raw, sizeof(raw)), 0u);
+  huge.dataLen = UINT8_MAX;
+  EXPECT_EQ(iohc::serializeFrame(huge, raw, sizeof(raw)), 0u);
+  EXPECT_EQ(iohc::encodeAirBits(raw, SIZE_MAX, air, sizeof(air)), 0u);
 }
 
 static void testUtf8AndShortName() {
@@ -178,7 +190,7 @@ static void testSomfyWireAndStatus() {
   };
   iohc_codec::ParsedStatus ps{};
   EXPECT_TRUE(iohc_codec::parseStatusPayload(0x04, d04, sizeof(d04), ps));
-  EXPECT_EQ(ps.state, 4);
+  EXPECT_EQ(ps.state, iohc_codec::MotorState::Moving);
   EXPECT_EQ(ps.targetPos, 100);
   EXPECT_EQ(ps.pos, 0);
   EXPECT_EQ(ps.remS, 12);
@@ -192,7 +204,7 @@ static void testSomfyWireAndStatus() {
       0x03, 0x96, 0x00, 0x96, 0x00
   };
   EXPECT_TRUE(iohc_codec::parseStatusPayload(0x71, d71, sizeof(d71), ps));
-  EXPECT_EQ(ps.state, 5);
+  EXPECT_EQ(ps.state, iohc_codec::MotorState::Idle);
   EXPECT_EQ(ps.pos, 0);
   EXPECT_EQ(ps.targetPos, 0);
   EXPECT_EQ(ps.tilt, 25);
@@ -288,23 +300,216 @@ static void testSceneQueue() {
 static void testMotionRecovery() {
   using namespace iohc_rf;
   BlindInfo b{};
-  b.state = 4;
+  b.state = MotorState::Moving;
   b.seen = true;
   b.pos = 50;
   b.targetPos = 100;
   b.lastSeenMs = UINT32_MAX - 4000;
-  EXPECT_TRUE(!failedFollowUp(b, UINT32_MAX - 1000));
-  EXPECT_TRUE(b.state == 4 && b.nextPollMs > 0 && b.nextPollMs < 5000);
-  EXPECT_TRUE(!failedFollowUp(b, b.nextPollMs));
-  EXPECT_TRUE(failedFollowUp(b, b.nextPollMs));
-  EXPECT_TRUE(!b.seen && b.state != 4 && !b.nextPollMs && b.pos == -1 && b.targetPos == -1);
+  EXPECT_TRUE(!failedPoll(b, UINT32_MAX - 1000));
+  EXPECT_TRUE(b.state == MotorState::Moving && b.nextPollMs > 0 && b.nextPollMs < 5000);
+  uint32_t due = b.nextPollMs;
+  EXPECT_EQ(takeDuePoll(&b, 1, due - 1), -1);
+  EXPECT_EQ(takeDuePoll(&b, 1, due), 0);
+  EXPECT_TRUE(!failedPoll(b, due));
+  EXPECT_EQ(b.nextPollMs - due, 5000u);
+  EXPECT_TRUE(failedPoll(b, b.nextPollMs));
+  EXPECT_TRUE(!b.seen && b.state != MotorState::Moving && !b.nextPollMs && b.pos == -1 && b.targetPos == -1);
 
-  b.state = 4;
+  b.state = MotorState::Moving;
   b.pollFailures = 0;
   b.seen = true;
   EXPECT_TRUE(!expireMotion(b, b.lastSeenMs + 74000));
   EXPECT_TRUE(expireMotion(b, b.lastSeenMs + 75000));
   EXPECT_TRUE(!expireMotion(b, b.lastSeenMs + 76000));
+}
+
+static void testRadioStartup() {
+  using namespace iohc_rf;
+  static int attempts, starts;
+  auto init = [] { return ++attempts == 2; };
+  auto start = [] { return ++starts == 2; };
+  RadioStartup boot;
+  uint32_t t = UINT32_MAX - 4999;
+  EXPECT_TRUE(!boot.service(t, false, init, start));
+  EXPECT_TRUE(!boot.service(t + 4999, true, init, start));
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(starts, 0);
+  EXPECT_TRUE(!boot.service(t + 5000, false, init, start));
+  EXPECT_EQ(attempts, 2);
+  EXPECT_EQ(starts, 0);
+  EXPECT_TRUE(!boot.service(t + 5001, true, init, start));
+  EXPECT_TRUE(!boot.service(t + 10000, true, init, start));
+  EXPECT_EQ(starts, 1);
+  EXPECT_TRUE(boot.service(t + 10001, true, init, start));
+  EXPECT_TRUE(boot.service(t + 20000, true, init, start));
+  EXPECT_EQ(starts, 2);
+  EXPECT_EQ(attempts, 2);
+
+  JobQueue q;
+  EXPECT_TRUE(q.push({0, JobType::OPEN, 0}));
+  EXPECT_TRUE(q.push({1, JobType::STOP, 0}));
+  q.discardPendingMoves();
+  RfJob next{};
+  EXPECT_TRUE(q.pop(next) && next.type == JobType::STOP && next.blindIdx == 1);
+  EXPECT_TRUE(!q.pop(next));
+}
+
+static void testBridgeContact() {
+  using namespace iohc_rf;
+  BlindInfo b{};
+  markOffline(b);
+  Reachability endpoint;
+  unsigned writes = 0;
+  bool reachable = false;
+  auto write = [&](bool value) {
+    if (++writes == 1) return false;
+    reachable = value;
+    return true;
+  };
+  uint32_t now = UINT32_MAX - 3000;
+  endpoint.sync(b.seen, now, write);
+  EXPECT_EQ(writes, 0u);
+  EXPECT_TRUE(!failedPoll(b, now));
+
+  const uint8_t reply[] = {5, 0, 0x64, 0, 0x64, 0};
+  iohc_codec::ParsedStatus status{};
+  EXPECT_TRUE(!iohc_codec::parseStatusPayload(0x04, reply, 5, status));
+  EXPECT_TRUE(iohc_codec::parseStatusPayload(0x04, reply, sizeof(reply), status));
+  acceptStatus(b, status, -63, now);
+  EXPECT_TRUE(b.seen && b.pos == 50 && b.state == MotorState::Idle);
+  endpoint.sync(b.seen, now, write);
+  EXPECT_TRUE(!reachable && !endpoint.retryDue(now + 4999));
+  now += 5001;
+  EXPECT_TRUE(endpoint.retryDue(now));
+  endpoint.sync(b.seen, now, write);
+  EXPECT_TRUE(reachable && !endpoint.retryDue(now));
+
+  BackgroundPoller background;
+  EXPECT_EQ(background.next(&b, 1, now + 140000), -1);
+  now += 180000;
+  EXPECT_EQ(background.next(&b, 1, now), 0);
+  for (int i = 1; i <= 3; ++i) {
+    if (i > 1) {
+      now = b.nextPollMs;
+      EXPECT_EQ(takeDuePoll(&b, 1, now), 0);
+    }
+    b.lastPollMs = now;
+    EXPECT_EQ(failedPoll(b, now), i == 3);
+    endpoint.sync(b.seen, now, write);
+    EXPECT_EQ(reachable, i != 3);
+  }
+  EXPECT_TRUE(b.pos == -1 && b.targetPos == -1 && !b.nextPollMs);
+  EXPECT_TRUE(!failedPoll(b, now));
+  endpoint.sync(b.seen, now, write);
+  EXPECT_EQ(writes, 3u);
+  EXPECT_EQ(background.next(&b, 1, now + 30000), -1);
+  EXPECT_EQ(background.next(&b, 1, now + 180000), 0);
+  acceptStatus(b, status, -61, now + 180000);
+  endpoint.sync(b.seen, now + 180000, write);
+  EXPECT_TRUE(reachable && b.pollFailures == 0 && b.pos == 50);
+  EXPECT_EQ(writes, 4u);
+
+  uint8_t unknown[] = {0x27, 0, 0, 0, 0, 0};
+  EXPECT_TRUE(iohc_codec::parseStatusPayload(0x04, unknown, sizeof(unknown), status));
+  acceptStatus(b, status, -61, now);
+  EXPECT_TRUE(b.seen && !b.nextPollMs && static_cast<uint8_t>(b.state) == 0x27);
+  status.state = MotorState::Moving;
+  status.remS = 10;
+  acceptStatus(b, status, -61, now);
+  EXPECT_EQ(b.nextPollMs, (now + 12000u) | 1u);
+  EXPECT_EQ(background.next(&b, 1, now + 240000), -1);
+}
+
+static void testLongRunningPolls() {
+  using namespace iohc_rf;
+  BlindInfo motors[MAX_BLINDS]{};
+  BackgroundPoller poller;
+  unsigned polls[MAX_BLINDS]{};
+  unsigned losses = 0, recoveries = 0;
+  uint32_t now = 0;
+  bool fair = true;
+  // 120 simulated days, two millis() wraps, one intermittently silent motor.
+  for (unsigned step = 1; step <= 120 * 24 * 120; ++step) {
+    now += 30000;
+    int idx = poller.next(motors, MAX_BLINDS, now);
+    if (idx < 0 || idx >= MAX_BLINDS) {
+      fair = false;
+      break;
+    }
+    auto &b = motors[idx];
+    if (polls[idx] && now - b.lastPollMs > 510000u) fair = false;
+    ++polls[idx];
+    b.lastPollMs = now;
+    if (idx == 2 && polls[idx] % 10 == 0) {
+      for (uint32_t dt : {0u, 5001u, 10001u}) {
+        if (dt && takeDuePoll(motors, MAX_BLINDS, now + dt) != idx) fair = false;
+        if (failedPoll(b, now + dt)) ++losses;
+      }
+    } else {
+      if (!b.seen && polls[idx] > 1) ++recoveries;
+      acceptStatus(b, iohc_codec::ParsedStatus{}, -60, now);
+    }
+  }
+  EXPECT_TRUE(fair);
+  for (auto n : polls) EXPECT_EQ(n, 21600u);
+  EXPECT_EQ(losses, 2160u);
+  EXPECT_EQ(recoveries, losses - 1);
+}
+
+static void testOtaCoordination() {
+  tm local{};
+  local.tm_year = 126;
+  local.tm_mon = 11;
+  local.tm_mday = 31;
+  local.tm_hour = 1;
+  local.tm_min = 2;
+  local.tm_sec = 58;
+  EXPECT_EQ(nightlyOtaDay(local, 179, 0), 0u);
+  ++local.tm_sec;
+  EXPECT_EQ(nightlyOtaDay(local, 179, 0), 20261231u);
+  EXPECT_EQ(nightlyOtaDay(local, 179, 20261231), 0u);
+  local.tm_min = 10;
+  EXPECT_EQ(nightlyOtaDay(local, 0, 0), 0u);
+  local.tm_hour = 2;
+  local.tm_min = 0;
+  EXPECT_EQ(nightlyOtaDay(local, 0, 0), 0u);
+
+  OtaGate gate;
+  using Owner = OtaGate::Owner;
+  EXPECT_TRUE(gate.acquire(Owner::Matter));
+  EXPECT_TRUE(!gate.acquire(Owner::Restart));
+  gate.release(Owner::Restart);
+  EXPECT_TRUE(gate.matterActive() && !gate.acquire(Owner::Matter));
+  gate.release(Owner::Matter);
+  EXPECT_TRUE(gate.acquire(Owner::Restart));
+  gate.release(Owner::Matter);
+  EXPECT_TRUE(!gate.acquire(Owner::Matter));
+  gate.release(Owner::Restart);
+  EXPECT_TRUE(gate.acquire(Owner::Matter));
+}
+
+static void testPrg() {
+  heltec_ui::PrgButton button;
+  using Event = heltec_ui::PrgButton::Event;
+  button.update(true, false, UINT32_MAX - 100);
+  button.update(false, false, UINT32_MAX - 50);
+  EXPECT_EQ(button.update(false, false, 328), Event::None);
+  EXPECT_EQ(button.update(false, false, 329), Event::Single);
+  button.update(true, false, 500);
+  button.update(false, false, 550);
+  button.update(true, false, 650);
+  EXPECT_EQ(button.update(false, false, 700), Event::Double);
+  EXPECT_EQ(button.update(false, false, 1200), Event::None);
+  button.update(true, false, 2000);
+  EXPECT_EQ(button.update(true, false, 4200), Event::SetupHint);
+  EXPECT_EQ(button.update(false, false, 4300), Event::Setup);
+  button.update(true, false, 5000);
+  EXPECT_EQ(button.update(true, false, 11000), Event::Decommission);
+  EXPECT_EQ(button.update(true, false, 11500), Event::None);
+  EXPECT_EQ(button.update(false, false, 12000), Event::None);
+  button.update(true, true, 13000);
+  EXPECT_EQ(button.update(true, true, 20000), Event::None);
+  EXPECT_EQ(button.update(false, true, 21000), Event::None);
 }
 
 int main() {
@@ -315,6 +520,11 @@ int main() {
   testOtaManifestParser();
   testSceneQueue();
   testMotionRecovery();
+  testRadioStartup();
+  testBridgeContact();
+  testLongRunningPolls();
+  testOtaCoordination();
+  testPrg();
   std::printf("Unit tests finished: %d passed, %d failed\n", g_passed, g_failed);
   return (g_failed == 0) ? 0 : 1;
 }

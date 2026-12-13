@@ -23,7 +23,7 @@ jobs:
 
       - name: Run C++17 Host Unit Tests
         run: |
-          g++ -std=c++17 -Wall -Wextra -Werror -Isrc test/test_core.cpp src/iohc_crypto.cpp -o /tmp/test_iohc
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc test/test_core.cpp src/iohc_crypto.cpp src/iohc_frame.cpp -o /tmp/test_iohc
           /tmp/test_iohc
 
       - name: Setup Python & PlatformIO
@@ -39,8 +39,10 @@ jobs:
       - name: Extract Version & Package OTA + Web Flasher
         id: pkg
         run: |
-          FW_VER=$(grep -E 'FW_VERSION_NUM\s*=' src/main.cpp | sed -E 's/.*=\s*([0-9]+).*/\1/')
-          FW_STR=$(grep -E 'FW_VERSION\s*=' src/main.cpp | sed -E 's/.*"([^"]+)".*/\1/')
+          FW_VER=$(sed -nE 's/^inline constexpr uint32_t FW_VERSION_NUM = ([0-9]+);$/\1/p' src/firmware_version.h)
+          SEMVER=$(sed -nE 's/^#define FW_SEMVER "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' src/firmware_version.h)
+          test -n "$FW_VER" && test -n "$SEMVER" || exit 1
+          FW_STR="iohc-matter-$SEMVER"
           echo "fw_ver=$FW_VER" >> "$GITHUB_OUTPUT"
           echo "fw_str=$FW_STR" >> "$GITHUB_OUTPUT"
           PAGES_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"

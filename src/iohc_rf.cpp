@@ -1,8 +1,7 @@
 #include "iohc_rf.h"
 #include "iohc_jobs.h"
 #include <Arduino.h>
-#include <SPI.h>
-#include <RadioLib.h>
+#include "radio_driver.h"
 #include <esp_random.h>
 #include <esp_task_wdt.h>
 #include <freertos/FreeRTOS.h>
@@ -12,6 +11,7 @@
 #include "board_config.h"
 #include "iohc_codec.h"
 #include "iohc_crypto.h"
+#include <atomic>
 
 namespace iohc_rf {
 
@@ -29,41 +29,15 @@ static KeyExtractedCallback onKeyExtracted = nullptr;
 
 static JobQueue jobQueue;
 static portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
-static SemaphoreHandle_t radioMutex = nullptr;
+static StaticSemaphore_t mutexStorage;
+static SemaphoreHandle_t radioMutex = xSemaphoreCreateMutexStatic(&mutexStorage);
 static TaskHandle_t rfTaskHandle = nullptr;
+static std::atomic_bool workerRunning{false};
 
-// PHY constants
-static constexpr uint32_t CHANNELS_HZ[3] = {868250000, 868950000, 869850000};
-static constexpr uint32_t BITRATE_BPS = 38400;
-static constexpr uint32_t DEVIATION_HZ = 19200;
-static constexpr uint32_t RX_BW_HZ = 117300;
-static constexpr int8_t TX_POWER_DBM = 14;
-static constexpr uint16_t RX_PREAMBLE_BITS = 16;
-static constexpr size_t CAPTURE_LEN = 48;
 static constexpr size_t PREAMBLE_RESP_BITS = 136;
 static constexpr size_t PREAMBLE_START_BITS = 400;
 static constexpr size_t PREAMBLE_COLD_BITS = 400;
-static constexpr uint32_t HOP_DWELL_US = 2700;
-static constexpr uint32_t PREAMBLE_LINGER_MS = 18;
-static constexpr uint32_t SESSION_HOLD_MS = 300;
-static constexpr uint32_t BG_POLL_STALE_MS = 180000UL;   // Self-heal stale blind state after 3 min
-static constexpr uint32_t BG_POLL_SPACING_MS = 30000UL;  // At most 1 background poll every 30 s
-static uint8_t SYNC_BYTES[3] = {0x57, 0xFD, 0x99};
-
-static SX1262 radio = new Module(PIN_LORA_CS, PIN_LORA_DIO1, PIN_LORA_RST, PIN_LORA_BUSY);
-
-static volatile bool dioFired = false;
-static volatile uint32_t dioUs = 0;
-static int channelIdx = 1;
-static uint32_t lastHopUs = 0;
-static uint32_t holdChannelUntilMs = 0;
-
-static uint32_t txCount = 0;
-static uint32_t rxCount = 0;
-static uint32_t lastRfActivityMs = 0;
-static uint32_t lastBgPollMs = 0;
-static uint8_t bgPollCursor = 0;
-static float lastRssi = 0.0f;
+static BackgroundPoller background;
 
 // Key extraction state machine
 enum class ExtractState : uint8_t {
@@ -90,6 +64,10 @@ struct ExtractContext {
 };
 
 static ExtractContext extCtx;
+static std::atomic<ExtractState> reportedState{ExtractState::DISARMED};
+
+// Only read the live source address while holding the radio mutex.
+static const uint8_t *getSrcAddr() { return iohc_store::srcAddr; }
 
 static inline void feedWdtSafe() {
   if (esp_task_wdt_status(nullptr) == ESP_OK) {
@@ -101,181 +79,17 @@ struct RadioGuard {
   bool locked = false;
   explicit RadioGuard(TickType_t waitTicks = portMAX_DELAY) {
     if (radioMutex) locked = (xSemaphoreTake(radioMutex, waitTicks) == pdTRUE);
-    else locked = true;
   }
   ~RadioGuard() {
     if (locked && radioMutex) xSemaphoreGive(radioMutex);
   }
 };
 
-// ============================================================================
-// ISR & Low-level SX1262 helpers (caller holds radioMutex)
-// ============================================================================
-static void IRAM_ATTR onDio1() {
-  if (!dioFired) {
-    dioUs = micros();
-    dioFired = true;
-  }
-}
-
 static int findBlindLocked(const uint8_t dst[3]) {
   for (uint8_t i = 0; i < blindCount; i++) {
     if (memcmp(blinds[i].dst, dst, 3) == 0) return i;
   }
   return -1;
-}
-
-static void fastRearmRx() {
-  radio.clearIrqStatus();
-  const uint8_t poison[2] = {0xFF, 0xFF};
-  radio.writeBuffer(poison, 2, 0x00);
-  radio.setBufferBaseAddress(0x00, 0x00);
-  dioFired = false;
-  radio.setRx(RADIOLIB_SX126X_RX_TIMEOUT_INF);
-}
-
-static void startRx() {
-  dioFired = false;
-  uint16_t irqMask = RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID |
-                     RADIOLIB_SX126X_IRQ_RX_DONE |
-                     RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED;
-  uint16_t dio1Mask = RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID |
-                      RADIOLIB_SX126X_IRQ_RX_DONE;
-  radio.setDioIrqParams(irqMask, dio1Mask);
-  fastRearmRx();
-}
-
-static void switchChannel(int idx) {
-  channelIdx = idx % 3;
-  radio.standby(RADIOLIB_SX126X_STANDBY_XOSC);
-  radio.setFrequency(CHANNELS_HZ[channelIdx], true);
-  startRx();
-  lastHopUs = micros();
-}
-
-static bool decodeFirstUartByte(const uint8_t raw[2], uint8_t &out) {
-  uint16_t w = (uint16_t)(((uint16_t)raw[0] << 8) | raw[1]);
-  if (((w >> 15) & 1) != 0 || ((w >> 6) & 1) != 1) return false;
-  uint8_t v = 0;
-  for (int k = 0; k < 8; k++) v |= (uint8_t)(((w >> (14 - k)) & 1) << k);
-  out = v;
-  return true;
-}
-
-static bool captureFastPacket(float &rssiOut, iohc::Frame &frameOut) {
-  uint32_t tSyncUs = dioUs;
-  uint16_t irq = radio.getIrqFlags();
-  if (!(irq & (RADIOLIB_SX126X_IRQ_SYNC_WORD_VALID | RADIOLIB_SX126X_IRQ_RX_DONE))) {
-    dioFired = false;
-    return false;
-  }
-
-  while ((uint32_t)(micros() - tSyncUs) < 700) delayMicroseconds(20);
-  rssiOut = radio.getRSSI(false);
-
-  uint8_t hdr[2] = {0xFF, 0xFF};
-  radio.readBuffer(hdr, 2, 0x00);
-
-  uint8_t ctrl0 = 0;
-  bool hdrValid = decodeFirstUartByte(hdr, ctrl0);
-  if (!hdrValid && hdr[0] == 0xFF && hdr[1] == 0xFF) {
-    while ((uint32_t)(micros() - tSyncUs) < 1800) delayMicroseconds(40);
-    radio.readBuffer(hdr, 2, 0x00);
-    hdrValid = decodeFirstUartByte(hdr, ctrl0);
-  }
-
-  if (!hdrValid) {
-    radio.standby(RADIOLIB_SX126X_STANDBY_XOSC);
-    fastRearmRx();
-    return false;
-  }
-
-  size_t bodyLen = ctrl0 & 0x1F;
-  size_t totalFrameBytes = 1 + bodyLen + 2;
-  size_t needBytes = ((totalFrameBytes * 10) + 7) / 8;
-  if (needBytes > CAPTURE_LEN) needBytes = CAPTURE_LEN;
-
-  uint32_t waitUs = (uint32_t)needBytes * 209 + 350;
-  while ((uint32_t)(micros() - tSyncUs) < waitUs) {
-    if (radio.getIrqFlags() & RADIOLIB_SX126X_IRQ_RX_DONE) break;
-    delayMicroseconds(30);
-  }
-
-  uint8_t air[CAPTURE_LEN];
-  radio.standby(RADIOLIB_SX126X_STANDBY_XOSC);
-  radio.readBuffer(air, (uint8_t)needBytes, 0x00);
-  fastRearmRx();
-
-  uint8_t rawOut[36];
-  size_t rawLenOut = 0;
-  bool ok = iohc::decodeAirFrame(air, needBytes, rawOut, rawLenOut, frameOut);
-  if (ok) {
-    portENTER_CRITICAL(&stateMux);
-    rxCount++;
-    lastRfActivityMs = millis();
-    lastRssi = rssiOut;
-    portEXIT_CRITICAL(&stateMux);
-  }
-  return ok;
-}
-
-static bool transmitFrame(const iohc::Frame &f, int chIdx, size_t preambleBits) {
-  uint8_t raw[36];
-  size_t rawLen = iohc::serializeFrame(f, raw, sizeof(raw));
-  if (rawLen == 0) return false;
-  uint8_t air[64];
-  size_t airLen = iohc::encodeAirBits(raw, rawLen, air, sizeof(air));
-  if (airLen == 0) return false;
-
-  radio.standby(RADIOLIB_SX126X_STANDBY_XOSC);
-  if (chIdx != channelIdx) {
-    channelIdx = chIdx % 3;
-    radio.setFrequency(CHANNELS_HZ[channelIdx], true);
-  }
-  radio.setPreambleLength(preambleBits);
-  radio.fixedPacketLengthMode(airLen);
-
-  int st = radio.transmit(air, airLen);
-  if (st == RADIOLIB_ERR_NONE) {
-    portENTER_CRITICAL(&stateMux);
-    txCount++;
-    lastRfActivityMs = millis();
-    portEXIT_CRITICAL(&stateMux);
-  }
-
-  radio.setPreambleLength(RX_PREAMBLE_BITS);
-  radio.fixedPacketLengthMode(CAPTURE_LEN);
-  startRx();
-  holdChannelUntilMs = millis() + SESSION_HOLD_MS;
-  return st == RADIOLIB_ERR_NONE;
-}
-
-static bool waitForFrame(const uint8_t *expectedSrc, uint8_t expectedCmd, uint32_t timeoutMs,
-                         iohc::Frame &outFrame, float &outRssi) {
-  uint32_t deadline = millis() + timeoutMs;
-  uint8_t spin = 0;
-  while ((int32_t)(deadline - millis()) > 0) {
-    if (!dioFired) {
-      delayMicroseconds(80);
-      if ((++spin & 0x0F) == 0) {
-        feedWdtSafe();
-        taskYIELD();
-      }
-      continue;
-    }
-    iohc::Frame f{};
-    float rssi = 0;
-    if (captureFastPacket(rssi, f)) {
-      bool srcOk = (!expectedSrc) || (memcmp(f.src, expectedSrc, 3) == 0);
-      bool cmdOk = (expectedCmd == 0xFF) || (f.cmd == expectedCmd);
-      if (srcOk && cmdOk) {
-        outFrame = f;
-        outRssi = rssi;
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 static void recordSniffed(const uint8_t src[3], float rssi, bool hasTilt) {
@@ -305,41 +119,24 @@ static void recordSniffed(const uint8_t src[3], float rssi, bool hasTilt) {
   portEXIT_CRITICAL(&stateMux);
 }
 
-static void applyStatusFrame(const uint8_t src[3], uint8_t cmd, const uint8_t *d, uint8_t dlen, float rssi) {
+static bool applyStatusFrame(const uint8_t src[3], uint8_t cmd, const uint8_t *d, uint8_t dlen, float rssi) {
   iohc_codec::ParsedStatus ps{};
-  if (!iohc_codec::parseStatusPayload(cmd, d, dlen, ps)) return;
+  if (!iohc_codec::parseStatusPayload(cmd, d, dlen, ps)) return false;
 
   int idx = -1;
   portENTER_CRITICAL(&stateMux);
   idx = findBlindLocked(src);
   if (idx >= 0) {
-    BlindInfo &b = blinds[idx];
-    b.seen = true;
-    b.pollFailures = 0;
-    b.lastSeenMs = millis();
-    b.state = ps.state;
-    b.rssi = rssi;
-    if (ps.pos >= 0) b.pos = ps.pos;
-    if (ps.targetPos >= 0) b.targetPos = ps.targetPos;
-    if (ps.tilt >= 0) b.tilt = ps.tilt;
-    if (ps.targetTilt >= 0) b.targetTilt = ps.targetTilt;
-    else if (ps.state != 4 && ps.tilt >= 0) b.targetTilt = ps.tilt;
-
-    if (ps.state == 4) {
-      uint32_t waitMs = (ps.remS > 0 && ps.remS < 60) ? ((uint32_t)(ps.remS + 2) * 1000UL) : 3500UL;
-      if (waitMs < 2500UL) waitMs = 2500UL;
-      b.nextPollMs = (millis() + waitMs) | 1UL;
-    } else {
-      b.nextPollMs = 0;
-    }
+    acceptStatus(blinds[idx], ps, rssi, millis());
   }
   portEXIT_CRITICAL(&stateMux);
 
   if (idx < 0) {
     recordSniffed(src, rssi, ps.tilt >= 0);
-    return;
+    return true;
   }
   if (onBlindStatus) onBlindStatus((uint8_t)idx);
+  return true;
 }
 
 static bool execute2WByDstLocked(const uint8_t dst[3], const uint8_t *payload, uint8_t payloadLen,
@@ -364,11 +161,11 @@ static bool execute2WByDstLocked(const uint8_t dst[3], const uint8_t *payload, u
   for (int attempt = 0; attempt < 3; attempt++) {
     feedWdtSafe();
     int ch = TRY_CH[attempt];
-    if (!transmitFrame(cmd, ch, PREAMBLE_START_BITS)) continue;
+    if (!phy::transmitFrame(cmd, ch, PREAMBLE_START_BITS)) continue;
 
     iohc::Frame chFrame{};
     float rssiCh = 0;
-    if (!waitForFrame(dst, 0x3C, 350, chFrame, rssiCh) || chFrame.dataLen < 6) {
+    if (!phy::waitForFrame(dst, 0x3C, 350, chFrame, rssiCh) || chFrame.dataLen < 6) {
       vTaskDelay(pdMS_TO_TICKS(80));
       continue;
     }
@@ -379,21 +176,20 @@ static bool execute2WByDstLocked(const uint8_t dst[3], const uint8_t *payload, u
     memcpy(auth.dst, dst, 3);
     memcpy(auth.src, getSrcAddr(), 3);
     auth.cmd = 0x3D;
-    iohc::create2WHmac(transcript, 1 + payloadLen, chFrame.data, iohc_store::systemKey, auth.data);
+    if (!iohc::create2WHmac(transcript, 1 + payloadLen, chFrame.data, iohc_store::systemKey, auth.data)) return false;
     auth.dataLen = 6;
-    transmitFrame(auth, ch, PREAMBLE_RESP_BITS);
+    if (!phy::transmitFrame(auth, ch, PREAMBLE_RESP_BITS)) return false;
 
     iohc::Frame ans{};
     float rssiAns = 0;
-    if (waitForFrame(dst, 0xFF, 400, ans, rssiAns)) {
-      if (ans.cmd == 0x04 && ans.dataLen >= 6) {
+    if (phy::waitForFrame(dst, 0xFF, 400, ans, rssiAns)) {
+      if (ans.cmd == 0x04 && applyStatusFrame(dst, ans.cmd, ans.data, ans.dataLen, rssiAns)) {
         if (gotStatusOut) *gotStatusOut = true;
-        applyStatusFrame(dst, ans.cmd, ans.data, ans.dataLen, rssiAns);
         return true;
       }
       return false;
     }
-    return true;
+    return phy::healthy();  // Some motors accept the command without a final status.
   }
   return false;
 }
@@ -415,10 +211,10 @@ static bool pollByDstLocked(const uint8_t dst[3], bool *hasTiltOut = nullptr) {
   for (int attempt = 0; attempt < 3; attempt++) {
     feedWdtSafe();
     int ch = TRY_CH[attempt];
-    if (!transmitFrame(req, ch, PREAMBLE_START_BITS)) continue;
+    if (!phy::transmitFrame(req, ch, PREAMBLE_START_BITS)) continue;
     iohc::Frame ans{};
     float rssi = 0;
-    if (waitForFrame(dst, 0xFF, 400, ans, rssi)) {
+    if (phy::waitForFrame(dst, 0xFF, 400, ans, rssi)) {
       if (ans.cmd == 0x3C && ans.dataLen >= 6 && hasKey()) {
         uint8_t tr[5] = {req.cmd, req.data[0], req.data[1], req.data[2], req.data[3]};
         iohc::Frame auth{};
@@ -426,10 +222,10 @@ static bool pollByDstLocked(const uint8_t dst[3], bool *hasTiltOut = nullptr) {
         memcpy(auth.dst, dst, 3);
         memcpy(auth.src, getSrcAddr(), 3);
         auth.cmd = 0x3D;
-        iohc::create2WHmac(tr, 5, ans.data, iohc_store::systemKey, auth.data);
+        if (!iohc::create2WHmac(tr, 5, ans.data, iohc_store::systemKey, auth.data)) return false;
         auth.dataLen = 6;
-        transmitFrame(auth, ch, PREAMBLE_RESP_BITS);
-        if (!waitForFrame(dst, 0xFF, 400, ans, rssi)) continue;
+        if (!phy::transmitFrame(auth, ch, PREAMBLE_RESP_BITS)) return false;
+        if (!phy::waitForFrame(dst, 0xFF, 400, ans, rssi)) continue;
       }
       if (ans.cmd == 0x04 && ans.dataLen >= 6) {
         if (hasTiltOut) {
@@ -437,8 +233,7 @@ static bool pollByDstLocked(const uint8_t dst[3], bool *hasTiltOut = nullptr) {
                               iohc_codec::wireToOpenPct((uint16_t)(((uint16_t)ans.data[13] << 8) | ans.data[14])) >= 0);
           *hasTiltOut = tiltPresent;
         }
-        applyStatusFrame(dst, ans.cmd, ans.data, ans.dataLen, rssi);
-        return true;
+        return applyStatusFrame(dst, ans.cmd, ans.data, ans.dataLen, rssi);
       }
       return false;
     }
@@ -468,7 +263,12 @@ static bool pollBlindLocked(uint8_t idx) {
   memcpy(dst, blinds[idx].dst, 3);
   blinds[idx].lastPollMs = millis();
   portEXIT_CRITICAL(&stateMux);
-  return pollByDstLocked(dst);
+  if (pollByDstLocked(dst)) return true;
+  portENTER_CRITICAL(&stateMux);
+  bool lost = failedPoll(blinds[idx], millis());
+  portEXIT_CRITICAL(&stateMux);
+  if (lost && onBlindStatus) onBlindStatus(idx);
+  return false;
 }
 
 static bool sendOpenLocked(uint8_t idx) {
@@ -481,7 +281,7 @@ static bool sendOpenLocked(uint8_t idx) {
     portENTER_CRITICAL(&stateMux);
     if (idx < blindCount) {
       blinds[idx].targetPos = 100;
-      blinds[idx].nextPollMs = millis() + 2500UL;
+      blinds[idx].nextPollMs = (millis() + 2500UL) | 1UL;
     }
     portEXIT_CRITICAL(&stateMux);
   }
@@ -498,7 +298,7 @@ static bool sendCloseLocked(uint8_t idx) {
     portENTER_CRITICAL(&stateMux);
     if (idx < blindCount) {
       blinds[idx].targetPos = 0;
-      blinds[idx].nextPollMs = millis() + 2500UL;
+      blinds[idx].nextPollMs = (millis() + 2500UL) | 1UL;
     }
     portEXIT_CRITICAL(&stateMux);
   }
@@ -512,7 +312,7 @@ static bool sendStopLocked(uint8_t idx) {
   bool ok = execute2WByDstLocked(dst, p, 6);
   if (ok) {
     portENTER_CRITICAL(&stateMux);
-    if (idx < blindCount) blinds[idx].nextPollMs = millis() + 1200UL;
+    if (idx < blindCount) blinds[idx].nextPollMs = (millis() + 1200UL) | 1UL;
     portEXIT_CRITICAL(&stateMux);
   }
   return ok;
@@ -530,7 +330,7 @@ static bool sendPosLocked(uint8_t idx, int openPct) {
     portENTER_CRITICAL(&stateMux);
     if (idx < blindCount) {
       blinds[idx].targetPos = (int8_t)clamped;
-      blinds[idx].nextPollMs = millis() + 2500UL;
+      blinds[idx].nextPollMs = (millis() + 2500UL) | 1UL;
     }
     portEXIT_CRITICAL(&stateMux);
   }
@@ -550,7 +350,7 @@ static bool sendTiltLocked(uint8_t idx, int openPct) {
   bool ok = execute2WByDstLocked(dst, p, 8, &gotStatus);
   if (ok && !gotStatus) {
     portENTER_CRITICAL(&stateMux);
-    if (idx < blindCount) blinds[idx].nextPollMs = millis() + 2000UL;
+    if (idx < blindCount) blinds[idx].nextPollMs = (millis() + 2000UL) | 1UL;
     portEXIT_CRITICAL(&stateMux);
   }
   return ok;
@@ -599,8 +399,8 @@ static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
     memcpy(ack.dst, f.src, 3);
     memcpy(ack.src, extCtx.throwawayId, 3);
     ack.cmd = 0x2D;
-    transmitFrame(ack, rxCh, PREAMBLE_RESP_BITS);
-    holdChannelUntilMs = millis() + 5000;
+    if (!phy::transmitFrame(ack, rxCh, PREAMBLE_RESP_BITS)) return;
+    phy::holdChannel(5000);
   } else if (f.cmd == 0x31) {
     if (extCtx.state != ExtractState::SENT_CHALLENGE) {
       esp_fill_random(extCtx.challenge, 6);
@@ -614,8 +414,8 @@ static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
     chF.cmd = 0x3C;
     memcpy(chF.data, extCtx.challenge, 6);
     chF.dataLen = 6;
-    transmitFrame(chF, rxCh, PREAMBLE_RESP_BITS);
-    holdChannelUntilMs = millis() + 5000;
+    if (!phy::transmitFrame(chF, rxCh, PREAMBLE_RESP_BITS)) return;
+    phy::holdChannel(5000);
   } else if (f.cmd == 0x32 && extCtx.state == ExtractState::SENT_CHALLENGE && f.dataLen >= 16) {
     const uint8_t kiCmd = 0x31;
     if (iohc::cryptKey2W(&kiCmd, 1, extCtx.challenge, f.data, extCtx.recoveredKey)) {
@@ -626,7 +426,10 @@ static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
       memcpy(cfm.dst, f.src, 3);
       memcpy(cfm.src, extCtx.throwawayId, 3);
       cfm.cmd = 0x33;
-      transmitFrame(cfm, rxCh, PREAMBLE_RESP_BITS);
+      if (!phy::transmitFrame(cfm, rxCh, PREAMBLE_RESP_BITS)) {
+        extCtx.state = ExtractState::DISARMED;
+        return;
+      }
 
       if (!iohc_store::saveKeyAndSrc(extCtx.recoveredKey, extCtx.hubId)) {
         extCtx.state = ExtractState::DISARMED;
@@ -649,7 +452,7 @@ static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
     r.cmd = 0x37;
     memcpy(r.data, extCtx.throwawayId, 3);
     r.dataLen = 3;
-    transmitFrame(r, rxCh, PREAMBLE_RESP_BITS);
+    if (!phy::transmitFrame(r, rxCh, PREAMBLE_RESP_BITS)) extCtx.state = ExtractState::DISARMED;
   } else if (f.cmd == 0x3C && extCtx.state == ExtractState::SENT_NODE_VERIFY_RESP && f.dataLen >= 6) {
     uint8_t tr[4] = {0x37, extCtx.throwawayId[0], extCtx.throwawayId[1], extCtx.throwawayId[2]};
     iohc::Frame r{};
@@ -657,9 +460,12 @@ static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
     memcpy(r.dst, f.src, 3);
     memcpy(r.src, extCtx.throwawayId, 3);
     r.cmd = 0x3D;
-    iohc::create2WHmac(tr, 4, f.data, extCtx.recoveredKey, r.data);
+    if (!iohc::create2WHmac(tr, 4, f.data, extCtx.recoveredKey, r.data)) {
+      extCtx.state = ExtractState::DISARMED;
+      return;
+    }
     r.dataLen = 6;
-    transmitFrame(r, rxCh, PREAMBLE_RESP_BITS);
+    if (!phy::transmitFrame(r, rxCh, PREAMBLE_RESP_BITS)) extCtx.state = ExtractState::DISARMED;
   }
 }
 
@@ -670,7 +476,10 @@ static bool processJobsAndRxLocked() {
   if (extCtx.state != ExtractState::DISARMED) {
     if (extCtx.discoverPending && (int32_t)(now - extCtx.discoverDueMs) >= 0) {
       extCtx.discoverPending = false;
-      transmitFrame(extCtx.discoverFrame, extCtx.discoverChan, PREAMBLE_COLD_BITS);
+      if (!phy::transmitFrame(extCtx.discoverFrame, extCtx.discoverChan, PREAMBLE_COLD_BITS)) {
+        extCtx.state = ExtractState::DISARMED;
+        return false;
+      }
     }
     if ((int32_t)(now - extCtx.deadlineMs) >= 0) {
       extCtx.state = ExtractState::DISARMED;
@@ -707,66 +516,25 @@ static bool processJobsAndRxLocked() {
   }
 
   // 2. Scheduled post-movement follow-up polls
-  int dueIdx = -1;
   portENTER_CRITICAL(&stateMux);
-  for (uint8_t i = 0; i < blindCount; i++) {
-    if (blinds[i].nextPollMs != 0 && (int32_t)(now - blinds[i].nextPollMs) >= 0) {
-      blinds[i].nextPollMs = 0;
-      dueIdx = i;
-      break;
-    }
+  int dueIdx = takeDuePoll(blinds, blindCount, now);
+  if (dueIdx < 0 && extCtx.state == ExtractState::DISARMED && hasKey()) {
+    dueIdx = background.next(blinds, blindCount, now);
   }
   portEXIT_CRITICAL(&stateMux);
   if (dueIdx >= 0) {
-    if (!pollBlindLocked((uint8_t)dueIdx)) {
-      portENTER_CRITICAL(&stateMux);
-      bool lost = failedFollowUp(blinds[dueIdx], millis());
-      portEXIT_CRITICAL(&stateMux);
-      if (lost && onBlindStatus) onBlindStatus((uint8_t)dueIdx);
-    }
+    bool ok = pollBlindLocked((uint8_t)dueIdx);
+    Serial.printf("[RF POLL] idx=%d -> ok=%d\n", dueIdx, ok ? 1 : 0);
     return true;
   }
 
-  // 2b. Gentle round-robin background poll to self-heal missed passive 0x71 broadcasts
-  if (extCtx.state == ExtractState::DISARMED && hasKey() &&
-      now > 30000UL && (now - lastBgPollMs) >= BG_POLL_SPACING_MS) {
-    int bgIdx = -1;
-    char bgName[14] = "";
-    portENTER_CRITICAL(&stateMux);
-    bool anyMoving = false;
-    for (uint8_t i = 0; i < blindCount; i++) {
-      if (blinds[i].state == 4 || blinds[i].nextPollMs != 0) { anyMoving = true; break; }
-    }
-    if (!anyMoving && blindCount > 0) {
-      for (uint8_t n = 0; n < blindCount; n++) {
-        uint8_t idx = (uint8_t)((bgPollCursor + n) % blindCount);
-        uint32_t lastAct = (blinds[idx].lastSeenMs > blinds[idx].lastPollMs)
-                               ? blinds[idx].lastSeenMs
-                               : blinds[idx].lastPollMs;
-        if (lastAct == 0 || (now - lastAct) >= BG_POLL_STALE_MS) {
-          bgPollCursor = (uint8_t)((idx + 1) % blindCount);
-          bgIdx = idx;
-          memcpy(bgName, blinds[idx].name, sizeof(bgName));
-          break;
-        }
-      }
-    }
-    portEXIT_CRITICAL(&stateMux);
-    lastBgPollMs = now;
-    if (bgIdx >= 0) {
-      bool ok = pollBlindLocked((uint8_t)bgIdx);
-      Serial.printf("[RF BGPOLL] idx=%d (%s) -> ok=%d\n", bgIdx, bgName, ok ? 1 : 0);
-      return true;
-    }
-  }
-
   // 3. Unsolicited RF frames (key extraction responder + 0x71 / 0x04 status broadcasts)
-  if (dioFired) {
-    int rxCh = channelIdx;
+  if (phy::pending()) {
+    int rxCh = phy::channel();
     iohc::Frame f{};
     float rssi = 0;
-    if (captureFastPacket(rssi, f)) {
-      holdChannelUntilMs = millis() + SESSION_HOLD_MS;
+    if (phy::captureFastPacket(rssi, f)) {
+      phy::holdChannel();
       if (extCtx.state != ExtractState::DISARMED) {
         handleExtractionFrameLocked(f, rxCh);
       }
@@ -778,29 +546,46 @@ static bool processJobsAndRxLocked() {
   }
 
   // 4. 3-channel auto-hop while idle
-  if ((int32_t)(millis() - holdChannelUntilMs) >= 0 &&
-      (uint32_t)(micros() - lastHopUs) >= HOP_DWELL_US) {
-    uint16_t irq = radio.getIrqFlags();
-    if (irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
-      radio.clearIrqStatus(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
-      holdChannelUntilMs = millis() + PREAMBLE_LINGER_MS;
-    } else {
-      switchChannel((channelIdx + 1) % 3);
-    }
-  }
+  phy::hopIfIdle();
   return false;
 }
 
 static void rfTaskEntry(void *arg) {
   (void)arg;
   esp_task_wdt_add(nullptr);
+  bool recovering = false;
+  uint32_t failedAt = 0;
   for (;;) {
     esp_task_wdt_reset();
+    if (recovering && millis() - failedAt < 5000UL) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
     bool busy = false;
     {
       RadioGuard guard(pdMS_TO_TICKS(50));
-      if (guard.locked) {
+      if (guard.locked && !phy::healthy()) {
+        if (!recovering) {
+          extCtx.state = ExtractState::DISARMED;
+          reportedState = extCtx.state;
+          portENTER_CRITICAL(&stateMux);
+          jobQueue.discardPendingMoves();
+          for (uint8_t i = 0; i < blindCount; ++i) markOffline(blinds[i]);
+          portEXIT_CRITICAL(&stateMux);
+          if (onBlindStatus) {
+            for (uint8_t i = 0; i < blindCount; ++i) onBlindStatus(i);
+          }
+          recovering = true;
+        } else if (phy::initialize()) {
+          recovering = false;
+          if (blindCount && hasKey()) enqueueSceneAll("poll");
+        } else {
+          Serial.println("[RF] Radio recovery failed; retrying in 5 s");
+        }
+        failedAt = millis();
+      } else if (guard.locked) {
         busy = processJobsAndRxLocked();
+        if (reportedState.load() != extCtx.state) reportedState = extCtx.state;
       }
     }
     // Yield 1 ms when idle so loop(), PRG button, E-Ink & IDLE task run with zero lag
@@ -815,13 +600,18 @@ static void rfTaskEntry(void *arg) {
 void setStatusCallback(StatusCallback cb) { onBlindStatus = cb; }
 void setKeyExtractedCallback(KeyExtractedCallback cb) { onKeyExtracted = cb; }
 
-bool hasKey() { return iohc_store::hasSystemKey; }
-const uint8_t *getSrcAddr() { return iohc_store::srcAddr; }
+bool hasKey() { return iohc_store::hasKey(); }
+
+bool generateRandomKeyAndSrc() {
+  RadioGuard guard;
+  return guard.locked && iohc_store::generateRandomKeyAndSrc();
+}
 
 bool setKeyHex(const char *keyHex, const char *srcHex) {
   uint8_t k[16];
   if (!iohc_codec::parseHex(keyHex, k, 16)) return false;
   RadioGuard guard;
+  if (!guard.locked) return false;
   uint8_t a[3];
   if (!srcHex || !srcHex[0]) return iohc_store::saveKeyAndSrc(k, getSrcAddr());
   if (!iohc_codec::parseHex(srcHex, a, 3)) return false;
@@ -830,6 +620,10 @@ bool setKeyHex(const char *keyHex, const char *srcHex) {
 
 void reloadFromStore() {
   RadioGuard guard;
+  if (!guard.locked && rfTaskHandle) {
+    Serial.println("[RF] Cannot lock device list");
+    return;
+  }
   portENTER_CRITICAL(&stateMux);
   BlindInfo prev[MAX_BLINDS];
   uint8_t prevCount = blindCount;
@@ -853,7 +647,7 @@ void reloadFromStore() {
     blinds[i].tilt = -1;
     blinds[i].targetPos = -1;
     blinds[i].targetTilt = -1;
-    blinds[i].state = 5;
+    blinds[i].state = MotorState::Offline;
 
     for (uint8_t j = 0; j < prevCount; j++) {
       if (memcmp(prev[j].dst, e.dst, 3) == 0) {
@@ -877,7 +671,7 @@ void reloadFromStore() {
 
 bool enqueueJob(uint8_t blindIdx, JobType type, uint8_t value) {
   portENTER_CRITICAL(&stateMux);
-  bool ok = blindIdx < blindCount && jobQueue.push({blindIdx, type, value});
+  bool ok = isReady() && blindIdx < blindCount && jobQueue.push({blindIdx, type, value});
   portEXIT_CRITICAL(&stateMux);
   if (!ok) Serial.printf("[RF] Rejected job idx=%u type=%u\n", blindIdx, (unsigned)type);
   return ok;
@@ -885,9 +679,9 @@ bool enqueueJob(uint8_t blindIdx, JobType type, uint8_t value) {
 
 bool enqueueSceneAll(const char *scene) {
   portENTER_CRITICAL(&stateMux);
-  bool ok = jobQueue.scene(scene, blinds, blindCount);
+  bool ok = isReady() && jobQueue.scene(scene, blinds, blindCount);
   portEXIT_CRITICAL(&stateMux);
-  if (!ok) Serial.println("[RF] Scene rejected (invalid scene, no blinds or queue full)");
+  if (!ok) Serial.println("[RF] Scene rejected (radio unavailable, invalid scene, no blinds or queue full)");
   return ok;
 }
 
@@ -944,59 +738,37 @@ uint8_t getSniffedSnapshot(DiscoveredDevice *out, uint8_t maxOut) {
   return n;
 }
 
-DiagStats getDiagStats() {
-  DiagStats s{};
-  portENTER_CRITICAL(&stateMux);
-  s.txCount = txCount;
-  s.rxCount = rxCount;
-  s.lastRfActivityMs = lastRfActivityMs;
-  s.lastRssi = lastRssi;
-  portEXIT_CRITICAL(&stateMux);
-  return s;
-}
+bool isReady() { return workerRunning.load() && phy::healthy(); }
 
 bool begin() {
-  if (!radioMutex) radioMutex = xSemaphoreCreateMutex();
-  boardPreRadioInit();
-  SPI.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, PIN_LORA_CS);
-  radio.tcxoVoltage = LORA_TCXO_VOLT;
-  ConfigFSK_t config;
-  config.frequency = CHANNELS_HZ[channelIdx];
-  config.bitRate = BITRATE_BPS;
-  config.frequencyDeviation = DEVIATION_HZ;
-  config.receiverBandwidth = RX_BW_HZ;
-  config.power = TX_POWER_DBM;
-  config.preambleLength = RX_PREAMBLE_BITS;
-  if (radio.beginFSK(config) != RADIOLIB_ERR_NONE ||
-      radio.setStandbyXOSC(true) != RADIOLIB_ERR_NONE ||
-      radio.setDio2AsRfSwitch() != RADIOLIB_ERR_NONE ||
-      radio.setDataShaping(RADIOLIB_SHAPING_NONE) != RADIOLIB_ERR_NONE ||
-      radio.setCRC(0) != RADIOLIB_ERR_NONE ||
-      radio.setWhitening(false) != RADIOLIB_ERR_NONE ||
-      radio.setSyncWord(SYNC_BYTES, sizeof(SYNC_BYTES)) != RADIOLIB_ERR_NONE ||
-      radio.fixedPacketLengthMode(CAPTURE_LEN) != RADIOLIB_ERR_NONE) {
+  if (rfTaskHandle || phy::healthy()) return phy::healthy();
+  RadioGuard guard;
+  if (!guard.locked) {
+    Serial.println("[RF] Radio mutex unavailable");
     return false;
   }
-  radio.setIrqAction(onDio1);
-
-  reloadFromStore();
   if (!iohc::cryptoSelfTest()) {
     Serial.println("{\"evt\":\"fatal\",\"err\":\"crypto_selftest_failed\"}");
     return false;
   }
-  switchChannel(1);
-  return true;
+  if (phy::initialize()) return true;
+  Serial.println("{\"evt\":\"error\",\"err\":\"sx1262_init_failed\"}");
+  return false;
 }
 
 bool startTask() {
+  if (!phy::healthy()) return false;
   if (rfTaskHandle != nullptr) return true;
   BaseType_t rc = xTaskCreatePinnedToCore(rfTaskEntry, "iohc_rf", 4096, nullptr, 2, &rfTaskHandle, 1);
+  workerRunning = rc == pdPASS;
+  if (rc != pdPASS) Serial.println("{\"evt\":\"error\",\"err\":\"rf_task_create_failed\"}");
   return rc == pdPASS;
 }
 
 bool testCommandByDst(const uint8_t dst[3], const char *action) {
   if (!action) return false;
   RadioGuard guard;
+  if (!guard.locked || !isReady()) return false;
   if (strcmp(action, "open") == 0) {
     const uint8_t p[6] = {0x01, 0xE7, 0x00, 0x00, 0x00, 0x00};
     return execute2WByDstLocked(dst, p, 6);
@@ -1010,6 +782,8 @@ bool testCommandByDst(const uint8_t dst[3], const char *action) {
     return execute2WByDstLocked(dst, p, 6);
   }
   if (strcmp(action, "poll") == 0) {
+    int idx = findBlindLocked(dst);
+    if (idx >= 0) return pollBlindLocked((uint8_t)idx);
     return pollByDstLocked(dst);
   }
   return false;
@@ -1017,6 +791,7 @@ bool testCommandByDst(const uint8_t dst[3], const char *action) {
 
 bool testPosByDst(const uint8_t dst[3], int openPct) {
   RadioGuard guard;
+  if (!guard.locked || !isReady()) return false;
   int clamped = constrain(openPct, 0, 100);
   uint16_t pw = iohc_codec::openPctToWire(clamped);
   const uint8_t p[6] = {0x01, 0xE7, (uint8_t)(pw >> 8), (uint8_t)(pw & 0xFF), 0x00, 0x00};
@@ -1027,7 +802,7 @@ bool testPosByDst(const uint8_t dst[3], int openPct) {
     int idx = findBlindLocked(dst);
     if (idx >= 0) {
       blinds[idx].targetPos = (int8_t)clamped;
-      blinds[idx].nextPollMs = millis() + 2500UL;
+      blinds[idx].nextPollMs = (millis() + 2500UL) | 1UL;
     }
     portEXIT_CRITICAL(&stateMux);
   }
@@ -1036,6 +811,7 @@ bool testPosByDst(const uint8_t dst[3], int openPct) {
 
 bool testTiltByDst(const uint8_t dst[3], int openPct) {
   RadioGuard guard;
+  if (!guard.locked || !isReady()) return false;
   int clamped = constrain(openPct, 0, 100);
   uint16_t tw = iohc_codec::openPctToWire(clamped);
   const uint8_t p[8] = {0x01, 0xE7, 0xD4, 0x00, 0x20, (uint8_t)(tw >> 8), (uint8_t)(tw & 0xFF), 0x00};
@@ -1048,23 +824,24 @@ bool testTiltByDst(const uint8_t dst[3], int openPct) {
   if (ok && !gotStatus) {
     portENTER_CRITICAL(&stateMux);
     int idx2 = findBlindLocked(dst);
-    if (idx2 >= 0) blinds[idx2].nextPollMs = millis() + 2000UL;
+    if (idx2 >= 0) blinds[idx2].nextPollMs = (millis() + 2000UL) | 1UL;
     portEXIT_CRITICAL(&stateMux);
   }
   return ok;
 }
 
-uint8_t scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut) {
-  if (!hasKey() || !out || maxOut == 0) return 0;
+bool scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut, uint8_t &count) {
+  count = 0;
+  if (!hasKey() || !out || maxOut == 0) return false;
   RadioGuard guard;
-  uint8_t count = 0;
+  if (!guard.locked || !isReady()) return false;
 
   for (int ch = 0; ch < 3; ch++) {
     feedWdtSafe();
     uint8_t nonce[6], mac[6];
     esp_fill_random(nonce, 6);
     const uint8_t cmdByte = 0x2A;
-    iohc::create2WHmac(&cmdByte, 1, nonce, iohc_store::systemKey, mac);
+    if (!iohc::create2WHmac(&cmdByte, 1, nonce, iohc_store::systemKey, mac)) return false;
 
     iohc::Frame req{};
     req.ctrl0 = 0xC0;
@@ -1076,19 +853,20 @@ uint8_t scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut) {
     memcpy(req.data + 6, mac, 6);
     req.dataLen = 12;
 
-    transmitFrame(req, ch, PREAMBLE_START_BITS);
+    if (!phy::transmitFrame(req, ch, PREAMBLE_START_BITS)) return false;
 
     uint32_t endMs = millis() + 1200;
     int listenCh = (ch + 1) % 3;
-    switchChannel(listenCh);
+    if (!phy::switchChannel(listenCh)) return false;
     uint32_t lastSwitch = micros();
 
     while ((int32_t)(endMs - millis()) > 0) {
+      if (!isReady()) return false;
       feedWdtSafe();
-      if (dioFired) {
+      if (phy::pending()) {
         float rssi = 0;
         iohc::Frame f{};
-        if (captureFastPacket(rssi, f) && f.cmd == 0x2B && f.dataLen >= 7) {
+        if (phy::captureFastPacket(rssi, f) && f.cmd == 0x2B && f.dataLen >= 7) {
           bool dup = false;
           for (uint8_t j = 0; j < count; j++) {
             if (memcmp(out[j].dst, f.src, 3) == 0) { dup = true; break; }
@@ -1112,14 +890,12 @@ uint8_t scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut) {
                           hex, devType, subType, mfr, rssi);
           }
         }
-      } else if ((uint32_t)(micros() - lastSwitch) >= HOP_DWELL_US) {
-        uint16_t irq = radio.getIrqFlags();
-        if (irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
-          radio.clearIrqStatus(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
+      } else if ((uint32_t)(micros() - lastSwitch) >= phy::HOP_DWELL_US) {
+        if (phy::preambleDetected()) {
           vTaskDelay(pdMS_TO_TICKS(15));
         } else {
           listenCh = (listenCh + 1) % 3;
-          switchChannel(listenCh);
+          if (!isReady() || !phy::switchChannel(listenCh)) return false;
           lastSwitch = micros();
         }
       }
@@ -1135,12 +911,13 @@ uint8_t scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut) {
     }
     taskYIELD();
   }
-  return count;
+  return isReady();
 }
 
 bool pairNewDevice(DiscoveredDevice &outDev) {
   if (!hasKey()) return false;
   RadioGuard guard;
+  if (!guard.locked || !isReady()) return false;
 
   iohc::Frame found{};
   float foundRssi = 0;
@@ -1156,31 +933,30 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
       memcpy(disc.src, getSrcAddr(), 3);
       disc.cmd = 0x28;
       disc.dataLen = 0;
-      transmitFrame(disc, ch, PREAMBLE_START_BITS);
+      if (!phy::transmitFrame(disc, ch, PREAMBLE_START_BITS)) return false;
 
       uint32_t endMs = millis() + 1100;
       int listenCh = (ch + 1) % 3;
-      switchChannel(listenCh);
+      if (!phy::switchChannel(listenCh)) return false;
       uint32_t lastSw = micros();
       while ((int32_t)(endMs - millis()) > 0) {
+        if (!isReady()) return false;
         feedWdtSafe();
-        if (dioFired) {
+        if (phy::pending()) {
           float rssi = 0;
           iohc::Frame f{};
-          if (captureFastPacket(rssi, f) && f.cmd == 0x29 && f.dataLen >= 7) {
+          if (phy::captureFastPacket(rssi, f) && f.cmd == 0x29 && f.dataLen >= 7) {
             found = f;
             foundRssi = rssi;
             foundCh = listenCh;
             break;
           }
-        } else if ((uint32_t)(micros() - lastSw) >= HOP_DWELL_US) {
-          uint16_t irq = radio.getIrqFlags();
-          if (irq & RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED) {
-            radio.clearIrqStatus(RADIOLIB_SX126X_IRQ_PREAMBLE_DETECTED);
+        } else if ((uint32_t)(micros() - lastSw) >= phy::HOP_DWELL_US) {
+          if (phy::preambleDetected()) {
             vTaskDelay(pdMS_TO_TICKS(15));
           } else {
             listenCh = (listenCh + 1) % 3;
-            switchChannel(listenCh);
+            if (!isReady() || !phy::switchChannel(listenCh)) return false;
             lastSw = micros();
           }
         }
@@ -1202,10 +978,10 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
   memcpy(cfm.src, getSrcAddr(), 3);
   cfm.cmd = 0x2C;
   cfm.dataLen = 0;
-  transmitFrame(cfm, foundCh, PREAMBLE_START_BITS);
+  if (!phy::transmitFrame(cfm, foundCh, PREAMBLE_START_BITS)) return false;
   iohc::Frame tmp{};
   float tmpRssi = 0;
-  waitForFrame(devId, 0x2D, 300, tmp, tmpRssi);
+  if (!phy::waitForFrame(devId, 0x2D, 300, tmp, tmpRssi) && !isReady()) return false;
   vTaskDelay(pdMS_TO_TICKS(250));
 
   bool keyOk = false;
@@ -1219,11 +995,11 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
     memcpy(ki.src, getSrcAddr(), 3);
     ki.cmd = 0x31;
     ki.dataLen = 0;
-    transmitFrame(ki, ch, PREAMBLE_START_BITS);
+    if (!phy::transmitFrame(ki, ch, PREAMBLE_START_BITS)) return false;
 
     iohc::Frame chF{};
     float r1 = 0;
-    if (!waitForFrame(devId, 0x3C, 450, chF, r1) || chF.dataLen < 6) {
+    if (!phy::waitForFrame(devId, 0x3C, 450, chF, r1) || chF.dataLen < 6) {
       vTaskDelay(pdMS_TO_TICKS(150));
       continue;
     }
@@ -1235,13 +1011,13 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
     memcpy(kt.src, getSrcAddr(), 3);
     kt.cmd = 0x32;
     const uint8_t kiCmd = 0x31;
-    iohc::cryptKey2W(&kiCmd, 1, chF.data, iohc_store::systemKey, kt.data);
+    if (!iohc::cryptKey2W(&kiCmd, 1, chF.data, iohc_store::systemKey, kt.data)) return false;
     kt.dataLen = 16;
-    transmitFrame(kt, ch, PREAMBLE_RESP_BITS);
+    if (!phy::transmitFrame(kt, ch, PREAMBLE_RESP_BITS)) return false;
 
     iohc::Frame nextF{};
     float r2 = 0;
-    if (!waitForFrame(devId, 0xFF, 500, nextF, r2)) continue;
+    if (!phy::waitForFrame(devId, 0xFF, 500, nextF, r2)) continue;
     if (nextF.cmd == 0x3C && nextF.dataLen >= 6) {
       uint8_t tr[17];
       tr[0] = 0x32;
@@ -1252,10 +1028,10 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
       memcpy(auth.dst, devId, 3);
       memcpy(auth.src, getSrcAddr(), 3);
       auth.cmd = 0x3D;
-      iohc::create2WHmac(tr, 17, nextF.data, iohc_store::systemKey, auth.data);
+      if (!iohc::create2WHmac(tr, 17, nextF.data, iohc_store::systemKey, auth.data)) return false;
       auth.dataLen = 6;
-      transmitFrame(auth, ch, PREAMBLE_RESP_BITS);
-      if (waitForFrame(devId, 0x33, 500, nextF, r2)) keyOk = true;
+      if (!phy::transmitFrame(auth, ch, PREAMBLE_RESP_BITS)) return false;
+      if (phy::waitForFrame(devId, 0x33, 500, nextF, r2)) keyOk = true;
     } else if (nextF.cmd == 0x33) {
       keyOk = true;
     }
@@ -1272,10 +1048,10 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
     const uint8_t cfgData[5] = {0xE0, 0x10, 0x0A, 0x08, 0x00};
     memcpy(cfg.data, cfgData, 5);
     cfg.dataLen = 5;
-    transmitFrame(cfg, foundCh, PREAMBLE_START_BITS);
+    if (!phy::transmitFrame(cfg, foundCh, PREAMBLE_START_BITS)) return false;
     iohc::Frame ch6f{};
     float r6f = 0;
-    if (waitForFrame(devId, 0x3C, 400, ch6f, r6f) && ch6f.dataLen >= 6) {
+    if (phy::waitForFrame(devId, 0x3C, 400, ch6f, r6f) && ch6f.dataLen >= 6) {
       uint8_t tr[6] = {0x6F, 0xE0, 0x10, 0x0A, 0x08, 0x00};
       iohc::Frame auth{};
       auth.ctrl0 = 0x00;
@@ -1283,10 +1059,10 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
       memcpy(auth.dst, devId, 3);
       memcpy(auth.src, getSrcAddr(), 3);
       auth.cmd = 0x3D;
-      iohc::create2WHmac(tr, 6, ch6f.data, iohc_store::systemKey, auth.data);
+      if (!iohc::create2WHmac(tr, 6, ch6f.data, iohc_store::systemKey, auth.data)) return false;
       auth.dataLen = 6;
-      transmitFrame(auth, foundCh, PREAMBLE_RESP_BITS);
-      waitForFrame(devId, 0xFF, 300, ch6f, r6f);
+      if (!phy::transmitFrame(auth, foundCh, PREAMBLE_RESP_BITS)) return false;
+      if (!phy::waitForFrame(devId, 0xFF, 300, ch6f, r6f) && !isReady()) return false;
     }
 
     memcpy(outDev.dst, devId, 3);
@@ -1299,29 +1075,34 @@ bool pairNewDevice(DiscoveredDevice &outDev) {
     bool tiltDetected = false;
     if (pollByDstLocked(devId, &tiltDetected)) outDev.hasTilt = tiltDetected;
   }
-  return keyOk;
+  return keyOk && isReady();
 }
 
-void armKeyExtract(uint32_t windowMs) {
+bool armKeyExtract(uint32_t windowMs) {
   RadioGuard guard;
+  if (!guard.locked || !isReady()) return false;
   extCtx = ExtractContext{};
   esp_fill_random(extCtx.throwawayId, 3);
   extCtx.throwawayId[0] |= 0x20;
   extCtx.state = ExtractState::ARMED_IDLE;
+  reportedState = extCtx.state;
   extCtx.deadlineMs = millis() + windowMs;
   char hex[8];
   iohc_codec::toHexBuf(extCtx.throwawayId, 3, hex, sizeof(hex));
   Serial.printf("{\"evt\":\"extract_armed\",\"id\":\"%s\"}\n", hex);
+  return true;
 }
 
 void disarmKeyExtract() {
   RadioGuard guard;
+  if (!guard.locked) return;
   extCtx.state = ExtractState::DISARMED;
+  reportedState = extCtx.state;
   extCtx.discoverPending = false;
 }
 
 const char *getExtractStateStr() {
-  switch (extCtx.state) {
+  switch (reportedState.load()) {
     case ExtractState::DISARMED:              return "idle";
     case ExtractState::ARMED_IDLE:            return "waiting";
     case ExtractState::SENT_DISCOVER_RESP:    return "discovered";

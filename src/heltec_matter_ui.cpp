@@ -1,4 +1,9 @@
 #include "heltec_matter_ui.h"
+#include "application.h"
+#include "prg_button.h"
+#include "firmware_version.h"
+#include "matter_bridge.h"
+#include "wifi_station.h"
 #include <Arduino.h>
 #include <heltec-eink-modules.h>
 #include <Fonts/FreeSansBold9pt7b.h>
@@ -18,9 +23,6 @@ static constexpr int16_t SCR_H = 122;
 static constexpr uint32_t RF_DEBOUNCE_MS = 2200;
 static constexpr uint32_t MAX_MOVING_WAIT_MS = 6500;
 static constexpr uint8_t FULL_REFRESH_EVERY = 10;
-static constexpr uint32_t PRG_DBLCLICK_MS = 380;
-static constexpr uint32_t PRG_SETUP_HOLD_MS = 2200;
-static constexpr uint32_t PRG_RESET_HOLD_MS = 6000;
 static constexpr uint32_t AUTO_HOME_MS = 45000;
 static constexpr uint8_t CARDS_PER_PAGE = 6;
 
@@ -49,14 +51,6 @@ static bool hasRenderedOnce = false;
 
 static char toastMsg[32] = "";
 static uint32_t toastUntilMs = 0;
-
-// PRG button (GPIO 0, active LOW) gesture detector
-static bool btnDown = false;
-static uint32_t btnDownMs = 0;
-static bool btnMidNotified = false;
-static bool btnLongFired = false;
-static uint8_t pendingClicks = 0;
-static uint32_t lastClickReleaseMs = 0;
 
 static void blinkLed(uint8_t count, uint16_t onMs = 40, uint16_t offMs = 45) {
   for (uint8_t i = 0; i < count; i++) {
@@ -240,7 +234,8 @@ static uint32_t computeStateHash(const iohc_rf::BlindInfo *snap, uint8_t bCount,
         const auto &b = snap[i];
         h = mix(h, (uint32_t)(b.pos + 2));
         h = mix(h, (uint32_t)(b.tilt + 2));
-        h = mix(h, (uint32_t)(b.state == 4 ? 1 : 0));
+        h = mix(h, b.seen);
+        h = mix(h, (uint32_t)(b.state == iohc_rf::MotorState::Moving ? 1 : 0));
       }
     }
   }
@@ -249,7 +244,7 @@ static uint32_t computeStateHash(const iohc_rf::BlindInfo *snap, uint8_t bCount,
 
 static bool anyBlindMoving(const iohc_rf::BlindInfo *snap, uint8_t bCount) {
   for (uint8_t i = 0; i < bCount; i++) {
-    if (snap[i].state == 4) return true;
+    if (snap[i].state == iohc_rf::MotorState::Moving) return true;
   }
   return false;
 }
@@ -430,7 +425,7 @@ static void drawDashboardScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
     int16_t ch = 27;
 
     epd->drawRoundRect(cx, cy, cw, ch, 3, BLACK);
-    drawBlindGlyph(cx + 3, cy + 4, b.pos, b.tilt, hasTilt, b.state == 4);
+    drawBlindGlyph(cx + 3, cy + 4, b.pos, b.tilt, hasTilt, b.state == iohc_rf::MotorState::Moving);
 
     char shortLbl[10];
     strncpy(shortLbl, b.name, sizeof(shortLbl) - 1);
@@ -441,7 +436,7 @@ static void drawDashboardScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
     epd->setCursor(cx + 19, cy + 4);
     epd->print(shortLbl);
 
-    if (b.state == 4) {
+    if (b.state == iohc_rf::MotorState::Moving) {
       epd->fillRoundRect(cx + cw - 30, cy + 3, 27, 10, 2, BLACK);
       drawCentered("MOVE", cx + cw - 16, cy + 4, WHITE);
     } else {
@@ -573,7 +568,7 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("DIAGNOSTICS & INFO");
-  drawRight("v2.0.4", SCR_W - 6, 5, WHITE);
+  drawRight("v" FW_SEMVER, SCR_W - 6, 5, WHITE);
 
   epd->drawRoundRect(2, 20, 122, 85, 4, BLACK);
   epd->fillRect(2, 20, 122, 13, BLACK);
@@ -608,7 +603,9 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
     if (snap[i].seen) okCount++;
   }
   char srcHex[8], age[12], r1[24], r2[24], r3[24], r4[24], r5[24];
-  iohc_codec::toHexBuf(iohc_rf::getSrcAddr(), 3, srcHex, sizeof(srcHex));
+  uint8_t src[3];
+  iohc_store::copyRadioProfile(src);
+  iohc_codec::toHexBuf(src, 3, srcHex, sizeof(srcHex));
   formatAge(diag.lastRfActivityMs, age, sizeof(age));
   snprintf(r1, sizeof(r1), "Hub:%s (%s)", srcHex, iohc_rf::hasKey() ? "OK" : "!");
   snprintf(r2, sizeof(r2), "Motors:%u/%u OK", okCount, total);
@@ -741,7 +738,7 @@ void drawOtaProgress(const char *title, const char *detail, int pct) {
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("HTTP/HTTPS OTA");
-  drawRight("v2.0.4", SCR_W - 6, 5, WHITE);
+  drawRight("v" FW_SEMVER, SCR_W - 6, 5, WHITE);
 
   drawCentered(title ? title : "FIRMWARE UPDATE", SCR_W / 2, 30, BLACK);
   if (detail && detail[0]) {
@@ -826,53 +823,22 @@ static void executeDoubleClick() {
 }
 
 static void handlePrgButton() {
-  bool pressed = (digitalRead(PIN_BTN_PRG) == LOW);
-  uint32_t now = millis();
-
-  if (pressed && !btnDown) {
-    btnDown = true;
-    btnDownMs = now;
-    btnMidNotified = false;
-    btnLongFired = false;
-  } else if (pressed && btnDown) {
-    uint32_t held = now - btnDownMs;
-    if (!appIsSetupMode() && !btnMidNotified && held >= PRG_SETUP_HOLD_MS) {
-      btnMidNotified = true;
-      pendingClicks = 0;
-      blinkLed(2, 50, 50);
-    }
-    if (!appIsSetupMode() && !btnLongFired && held >= PRG_RESET_HOLD_MS) {
-      btnLongFired = true;
-      pendingClicks = 0;
+  static PrgButton button;
+  using Event = PrgButton::Event;
+  switch (button.update(digitalRead(PIN_BTN_PRG) == LOW, appIsSetupMode(), millis())) {
+    case Event::None: return;
+    case Event::Single: executeSingleClick(); return;
+    case Event::Double: executeDoubleClick(); return;
+    case Event::SetupHint: blinkLed(2, 50, 50); return;
+    case Event::Decommission:
       Serial.println("{\"evt\":\"btn\",\"action\":\"long_decommission\"}");
       blinkLed(5, 50, 50);
       matterRequestDecommission();
-    }
-  } else if (!pressed && btnDown) {
-    uint32_t held = now - btnDownMs;
-    btnDown = false;
-    if (btnLongFired) return;
-
-    if (!appIsSetupMode() && held >= PRG_SETUP_HOLD_MS) {
-      pendingClicks = 0;
+      return;
+    case Event::Setup:
       Serial.println("{\"evt\":\"btn\",\"action\":\"enter_setup\"}");
       appRequestSetupMode();
       return;
-    }
-
-    if (held >= 35 && held < PRG_SETUP_HOLD_MS) {
-      pendingClicks++;
-      lastClickReleaseMs = now;
-      if (pendingClicks >= 2) {
-        pendingClicks = 0;
-        executeDoubleClick();
-      }
-    }
-  }
-
-  if (pendingClicks == 1 && (now - lastClickReleaseMs) >= PRG_DBLCLICK_MS) {
-    pendingClicks = 0;
-    executeSingleClick();
   }
 }
 
@@ -894,12 +860,11 @@ void loop() {
 
   if (!epdReady) return;
 
-  bool isDirty = false, imm = false, fullReq = false;
+  bool isDirty = false, imm = false;
   uint32_t lastD = 0, firstD = 0;
   portENTER_CRITICAL(&dirtyMux);
   isDirty = dirty;
   imm = forceImmediate;
-  fullReq = forceFullNext;
   lastD = lastDirtyMs;
   firstD = firstDirtyMs;
   portEXIT_CRITICAL(&dirtyMux);
@@ -920,6 +885,7 @@ void loop() {
 
   if (readyToDraw) {
     portENTER_CRITICAL(&dirtyMux);
+    bool fullReq = forceFullNext;
     dirty = false;
     forceImmediate = false;
     forceFullNext = false;

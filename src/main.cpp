@@ -28,8 +28,8 @@
 #include "matter_ota.h"
 #include "http_ota.h"
 
-static constexpr const char *FW_VERSION = "iohc-matter-2.0.3";
-static constexpr uint32_t FW_VERSION_NUM = 203;
+static constexpr const char *FW_VERSION = "iohc-matter-2.0.4";
+static constexpr uint32_t FW_VERSION_NUM = 204;
 static constexpr uint32_t TWDT_TIMEOUT_MS = 30000UL;
 static constexpr const char *TZ_EUROPE_PRAGUE = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr int NIGHTLY_OTA_HOUR = 1;  // 01:00 local time (Europe/Prague)

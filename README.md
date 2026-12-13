@@ -54,7 +54,7 @@ Use **PRG** (GPIO 0) on the Heltec board. After Matter pairing, a short press ad
 
 The check briefly restarts the bridge in update mode, even if no update is available. For a newer version it writes the image to the inactive slot and verifies its SHA-256 before switching slots. To disable automatic checks, clear the nightly update checkbox in the setup portal. Clearing the manifest URL disables web updates across restarts until you set a URL again.
 
-**Upgrading to v2.0.3:** Existing settings are read on upgrade. New Wi-Fi and radio settings are saved as separate profiles in nonvolatile storage. Older firmware reads only the legacy settings, so changes made on v2.0.3 may need to be entered again after a downgrade.
+**Upgrading to v2.0.4:** Existing settings carry over. Since v2.0.3, new Wi-Fi and radio settings are saved as separate profiles in nonvolatile storage. If you downgrade to a version older than v2.0.3, you may need to re-enter those settings.
 
 ## Serial console
 
@@ -71,7 +71,11 @@ The optional USB console runs at **115200 baud**. In setup mode, motor list edit
 
 ## Build from source
 
-Use PlatformIO with the [`heltec_paper` environment](platformio.ini). Run these commands from the repository root:
+Use PlatformIO Core **6.2.0** to match CI. The [`heltec_paper` environment](platformio.ini) pins pioarduino **61.04.00** (Arduino-ESP32 **4.0.0**), RadioLib **8.0.0** and Heltec E-Ink **4.6.0**. The platform selects the matching compiler and flashing tools.
+
+[Dependabot](.github/dependabot.yml) checks GitHub Actions weekly. Check PlatformIO packages separately with `pio pkg outdated -e heltec_paper`.
+
+Run these commands from the repository root:
 
 ```bash
 # Host C++17 unit tests (macOS / Linux)
@@ -87,13 +91,13 @@ pio run -e heltec_paper -t upload
 
 ### Package the installer
 
-After building, package the v2.0.3 binaries and both manifests, then copy the installer assets:
+After building, package the v2.0.4 binaries and both manifests, then copy the installer assets:
 
 ```bash
 python3 scripts/make_ota_release.py \
   --input .pio/build/heltec_paper/firmware.bin \
   --factory .pio/build/heltec_paper/firmware.factory.bin \
-  --version 203 --version-string iohc-matter-2.0.3 \
+  --version 204 --version-string iohc-matter-2.0.4 \
   --base-url https://zales.github.io/iohc-matter \
   --out-dir dist/site
 cp docs/index.html docs/heltec-paper.webp dist/site/

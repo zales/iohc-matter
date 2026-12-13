@@ -33,11 +33,12 @@ static SemaphoreHandle_t radioMutex = nullptr;
 static TaskHandle_t rfTaskHandle = nullptr;
 
 // PHY constants
-static const float CHANNELS_MHZ[3] = {868.25f, 868.95f, 869.85f};
-static constexpr float BITRATE_KBPS = 38.4f;
-static constexpr float DEVIATION_KHZ = 19.2f;
-static constexpr float RX_BW_KHZ = 117.3f;
-static constexpr float TX_POWER_DBM = 14.0f;
+static constexpr uint32_t CHANNELS_HZ[3] = {868250000, 868950000, 869850000};
+static constexpr uint32_t BITRATE_BPS = 38400;
+static constexpr uint32_t DEVIATION_HZ = 19200;
+static constexpr uint32_t RX_BW_HZ = 117300;
+static constexpr int8_t TX_POWER_DBM = 14;
+static constexpr uint16_t RX_PREAMBLE_BITS = 16;
 static constexpr size_t CAPTURE_LEN = 48;
 static constexpr size_t PREAMBLE_RESP_BITS = 136;
 static constexpr size_t PREAMBLE_START_BITS = 400;
@@ -147,7 +148,7 @@ static void startRx() {
 static void switchChannel(int idx) {
   channelIdx = idx % 3;
   radio.standby(RADIOLIB_SX126X_STANDBY_XOSC);
-  radio.setFrequency(CHANNELS_MHZ[channelIdx], true);
+  radio.setFrequency(CHANNELS_HZ[channelIdx], true);
   startRx();
   lastHopUs = micros();
 }
@@ -229,7 +230,7 @@ static bool transmitFrame(const iohc::Frame &f, int chIdx, size_t preambleBits) 
   radio.standby(RADIOLIB_SX126X_STANDBY_XOSC);
   if (chIdx != channelIdx) {
     channelIdx = chIdx % 3;
-    radio.setFrequency(CHANNELS_MHZ[channelIdx], true);
+    radio.setFrequency(CHANNELS_HZ[channelIdx], true);
   }
   radio.setPreambleLength(preambleBits);
   radio.fixedPacketLengthMode(airLen);
@@ -242,7 +243,7 @@ static bool transmitFrame(const iohc::Frame &f, int chIdx, size_t preambleBits) 
     portEXIT_CRITICAL(&stateMux);
   }
 
-  radio.setPreambleLength(16);
+  radio.setPreambleLength(RX_PREAMBLE_BITS);
   radio.fixedPacketLengthMode(CAPTURE_LEN);
   startRx();
   holdChannelUntilMs = millis() + SESSION_HOLD_MS;
@@ -958,17 +959,25 @@ bool begin() {
   if (!radioMutex) radioMutex = xSemaphoreCreateMutex();
   boardPreRadioInit();
   SPI.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, PIN_LORA_CS);
-  int st = radio.beginFSK(CHANNELS_MHZ[channelIdx], BITRATE_KBPS, DEVIATION_KHZ,
-                          RX_BW_KHZ, TX_POWER_DBM, 16, LORA_TCXO_VOLT);
-  if (st != RADIOLIB_ERR_NONE) return false;
-  radio.setStandbyXOSC(true);
-  radio.setDio2AsRfSwitch();
-  radio.setDataShaping(RADIOLIB_SHAPING_NONE);
-  radio.setCRC(0);
-  radio.setWhitening(false);
-  radio.setSyncWord(SYNC_BYTES, sizeof(SYNC_BYTES));
-  radio.fixedPacketLengthMode(CAPTURE_LEN);
-  radio.setPacketReceivedAction(onDio1);
+  radio.tcxoVoltage = LORA_TCXO_VOLT;
+  ConfigFSK_t config;
+  config.frequency = CHANNELS_HZ[channelIdx];
+  config.bitRate = BITRATE_BPS;
+  config.frequencyDeviation = DEVIATION_HZ;
+  config.receiverBandwidth = RX_BW_HZ;
+  config.power = TX_POWER_DBM;
+  config.preambleLength = RX_PREAMBLE_BITS;
+  if (radio.beginFSK(config) != RADIOLIB_ERR_NONE ||
+      radio.setStandbyXOSC(true) != RADIOLIB_ERR_NONE ||
+      radio.setDio2AsRfSwitch() != RADIOLIB_ERR_NONE ||
+      radio.setDataShaping(RADIOLIB_SHAPING_NONE) != RADIOLIB_ERR_NONE ||
+      radio.setCRC(0) != RADIOLIB_ERR_NONE ||
+      radio.setWhitening(false) != RADIOLIB_ERR_NONE ||
+      radio.setSyncWord(SYNC_BYTES, sizeof(SYNC_BYTES)) != RADIOLIB_ERR_NONE ||
+      radio.fixedPacketLengthMode(CAPTURE_LEN) != RADIOLIB_ERR_NONE) {
+    return false;
+  }
+  radio.setIrqAction(onDio1);
 
   reloadFromStore();
   if (!iohc::cryptoSelfTest()) {

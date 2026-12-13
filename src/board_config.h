@@ -12,7 +12,7 @@
 #define PIN_LORA_BUSY    13
 #define PIN_LORA_RST     12
 #define PIN_LORA_DIO1    14
-#define LORA_TCXO_VOLT   1.8f
+#define LORA_TCXO_VOLT   RadioLibTCXOVoltage_t::Voltage1V8
 
 // 2.13" E-Paper Display (auto-detected: LCMEN2R13EFC1 or E0213A367, 250x122, separate HSPI bus)
 #define PIN_EPD_MOSI     2

@@ -100,7 +100,7 @@ python3 scripts/make_ota_release.py \
   --version 204 --version-string iohc-matter-2.0.4 \
   --base-url https://zales.github.io/iohc-matter \
   --out-dir dist/site
-cp docs/index.html docs/heltec-paper.webp dist/site/
+cp docs/index.html docs/heltec-paper.webp docs/assembly.webp dist/site/
 ```
 
 For a new release, update `FW_VERSION_NUM` and `FW_VERSION` in [`src/main.cpp`](src/main.cpp) and the version labels in the setup portal and E-Ink UI. Pushing a `vX.Y.Z` tag runs the [release workflow](.github/workflows/release.yml), publishes the binaries and Matter OTA files, and deploys `dist/site` to GitHub Pages. A push to `main` builds and tests without deploying.

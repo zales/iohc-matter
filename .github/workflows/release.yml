@@ -51,7 +51,7 @@ jobs:
             --version-string "$FW_STR" \
             --base-url "$PAGES_URL" \
             --out-dir dist/site
-          cp docs/index.html docs/heltec-paper.webp dist/site/
+          cp docs/index.html docs/heltec-paper.webp docs/assembly.webp dist/site/
           python3 scripts/make_matter_ota.py \
             --input .pio/build/heltec_paper/firmware.bin \
             --version "$FW_VER" \

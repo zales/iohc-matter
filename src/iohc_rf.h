@@ -20,7 +20,8 @@ struct BlindInfo {
   int8_t tilt;         // -1 = unknown, 0..100 (HA open %: 0=closed, 100=open)
   int8_t targetPos;    // -1 = unknown, 0..100
   int8_t targetTilt;   // -1 = unknown, 0..100
-  uint8_t state;       // 4 = moving, 5 = idle
+  uint8_t state;       // 4 = moving, 5 = idle, 0xff = lost contact
+  uint8_t pollFailures;
   float rssi;
   bool seen;
   uint32_t lastSeenMs;
@@ -58,13 +59,14 @@ bool startTask();  // Starts dedicated Core-1 FreeRTOS RF task (non-blocking loo
 
 // Thread-safe command queue
 bool enqueueJob(uint8_t blindIdx, JobType type, uint8_t value = 0);
-void enqueueSceneAll(const char *scene);
+bool enqueueSceneAll(const char *scene);
 
 // Thread-safe configuration & state snapshots
 bool hasKey();
 const uint8_t *getSrcAddr();
 bool setKeyHex(const char *keyHex, const char *srcHex = nullptr);
 void reloadFromStore();
+bool saveDiscoveredDevices(const DiscoveredDevice *found, uint8_t count);
 
 uint8_t getBlindCount();
 bool getBlindSnapshot(uint8_t idx, BlindInfo &out);

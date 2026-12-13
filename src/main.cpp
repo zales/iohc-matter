@@ -7,6 +7,7 @@
 //   - Zero dynamic String allocations in steady-state loop() / UI paths
 
 #include <Arduino.h>
+#include <atomic>
 #include <Matter.h>
 #include <esp_netif.h>
 #include <esp_event.h>
@@ -27,8 +28,8 @@
 #include "matter_ota.h"
 #include "http_ota.h"
 
-static constexpr const char *FW_VERSION = "iohc-matter-2.0.2";
-static constexpr uint32_t FW_VERSION_NUM = 202;
+static constexpr const char *FW_VERSION = "iohc-matter-2.0.3";
+static constexpr uint32_t FW_VERSION_NUM = 203;
 static constexpr uint32_t TWDT_TIMEOUT_MS = 30000UL;
 static constexpr const char *TZ_EUROPE_PRAGUE = "CET-1CEST,M3.5.0/2,M10.5.0/3";
 static constexpr int NIGHTLY_OTA_HOUR = 1;  // 01:00 local time (Europe/Prague)
@@ -39,10 +40,12 @@ static const MatterWindowCovering::PositionCalibration CALIB_PCT = {.open = 0, .
 
 static bool inSetupMode = false;
 static bool inOtaMode = false;
-static volatile bool matterSyncNeeded[iohc_rf::MAX_BLINDS] = {false};
+static std::atomic_bool matterSyncNeeded[iohc_rf::MAX_BLINDS]{};
 static volatile bool matterStateEvent = false;
-static volatile bool syncingFromRf = false;
-static volatile uint32_t lastStopCbMs[iohc_rf::MAX_BLINDS] = {0};
+static thread_local bool syncingFromRf = false;
+static bool skipStopLift[iohc_rf::MAX_BLINDS] = {};
+static bool rfTaskStarted = false;
+static uint32_t lastRfStartAttemptMs = 0;
 static volatile bool decommissionPending = false;
 static volatile uint8_t cachedFabricCount = 0;
 static bool initialPollPending = true;
@@ -154,8 +157,10 @@ static void serviceNightlyOta() {
   }
 
   // Persist today's date BEFORE rebooting so an up-to-date check never loops
-  iohc_store::saveLastOtaCheckDay(today);
-  iohc_store::setForceOta(true, false);
+  if (!iohc_store::saveLastOtaCheckDay(today) || !iohc_store::setForceOta(true, false)) {
+    Serial.println("[OTA] Cannot persist nightly OTA request; reboot cancelled");
+    return;
+  }
   Serial.printf("{\"evt\":\"nightly_ota\",\"day\":%lu,\"time\":\"%02d:%02d:%02d\",\"rebooting\":true}\n",
                 (unsigned long)today, ti.tm_hour, ti.tm_min, ti.tm_sec);
   delay(200);
@@ -191,8 +196,8 @@ static void startWifiSta() {
   }
 
   wifi_config_t wcfg{};
-  strncpy((char *)wcfg.sta.ssid, iohc_store::wifiSsid, sizeof(wcfg.sta.ssid) - 1);
-  strncpy((char *)wcfg.sta.password, iohc_store::wifiPass, sizeof(wcfg.sta.password) - 1);
+  memcpy(wcfg.sta.ssid, iohc_store::wifiSsid, strlen(iohc_store::wifiSsid));
+  memcpy(wcfg.sta.password, iohc_store::wifiPass, strlen(iohc_store::wifiPass));
   wcfg.sta.threshold.authmode = iohc_store::wifiPass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
   wcfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
   wcfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
@@ -255,14 +260,20 @@ void appGetSetupApPass(char *out, size_t outSize) { setup_portal::getApPass(out,
 void appGetSetupQrPayload(char *out, size_t outSize) { setup_portal::getWifiQrPayload(out, outSize); }
 
 void appRequestSetupMode() {
-  iohc_store::setForceSetup(true);
+  if (!iohc_store::setForceSetup(true)) {
+    Serial.println("{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+    return;
+  }
   Serial.println("{\"evt\":\"mode\",\"next\":\"setup\",\"rebooting\":true}");
   delay(200);
   ESP.restart();
 }
 
 void appRequestMatterMode() {
-  iohc_store::setForceSetup(false);
+  if (!iohc_store::setForceSetup(false)) {
+    Serial.println("{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+    return;
+  }
   Serial.println("{\"evt\":\"mode\",\"next\":\"matter\",\"rebooting\":true}");
   delay(200);
   ESP.restart();
@@ -329,6 +340,17 @@ static void pushBlindStateToMatter(uint8_t idx) {
                 idx, b.name, b.state, b.pos, b.targetPos, b.tilt, b.rssi);
 
   syncingFromRf = true;
+
+  static bool offline[iohc_rf::MAX_BLINDS] = {};
+  bool lostContact = !b.seen;
+  if (offline[idx] != lostContact) {
+    namespace Info = chip::app::Clusters::BridgedDeviceBasicInformation;
+    auto reachable = esp_matter_bool(b.seen);
+    if (matterBlinds[idx].updateAttributeVal(Info::Id, Info::Attributes::Reachable::Id, &reachable))
+      offline[idx] = lostContact;
+    else
+      Serial.printf("[MATTER] Reachable update failed idx=%u\n", idx);
+  }
 
   if (b.pos >= 0) {
     uint16_t lift100ths = (uint16_t)((100 - b.pos) * 100);
@@ -485,34 +507,29 @@ static void startMatterStack() {
 
     matterBlinds[i].onStop([i]() -> bool {
       if (syncingFromRf) return true;
-      lastStopCbMs[i] = millis() | 1UL;
+      // Arduino invokes the generic lift callback immediately after onStop.
+      skipStopLift[i] = true;
       Serial.printf("[MATTER CB] idx=%u STOP\n", i);
-      iohc_rf::enqueueJob(i, iohc_rf::JobType::STOP, 0);
-      return true;
+      return iohc_rf::enqueueJob(i, iohc_rf::JobType::STOP);
     });
     matterBlinds[i].onGoToLiftPercentage([i](uint8_t matterClosurePct) -> bool {
       if (syncingFromRf) return true;
-      uint32_t stopMs = lastStopCbMs[i];
-      if (stopMs != 0) {
-        lastStopCbMs[i] = 0;
-        if ((uint32_t)(millis() - stopMs) < 250UL) {
-          return true;
-        }
+      if (skipStopLift[i]) {
+        skipStopLift[i] = false;
+        return true;
       }
       uint8_t openPct = (matterClosurePct <= 100) ? (100 - matterClosurePct) : 0;
       Serial.printf("[MATTER CB] idx=%u LIFT closure=%u%% -> open=%u%%\n", i, matterClosurePct, openPct);
-      if (openPct == 100) iohc_rf::enqueueJob(i, iohc_rf::JobType::OPEN, 100);
-      else if (openPct == 0) iohc_rf::enqueueJob(i, iohc_rf::JobType::CLOSE, 0);
-      else iohc_rf::enqueueJob(i, iohc_rf::JobType::SET_POS, openPct);
-      return true;
+      if (openPct == 100) return iohc_rf::enqueueJob(i, iohc_rf::JobType::OPEN, 100);
+      if (openPct == 0) return iohc_rf::enqueueJob(i, iohc_rf::JobType::CLOSE);
+      return iohc_rf::enqueueJob(i, iohc_rf::JobType::SET_POS, openPct);
     });
     if (hasTilt) {
       matterBlinds[i].onGoToTiltPercentage([i](uint8_t matterClosurePct) -> bool {
         if (syncingFromRf) return true;
         uint8_t openPct = (matterClosurePct <= 100) ? (100 - matterClosurePct) : 0;
         Serial.printf("[MATTER CB] idx=%u TILT closure=%u%% -> open=%u%%\n", i, matterClosurePct, openPct);
-        iohc_rf::enqueueJob(i, iohc_rf::JobType::SET_TILT, openPct);
-        return true;
+        return iohc_rf::enqueueJob(i, iohc_rf::JobType::SET_TILT, openPct);
       });
     }
   }
@@ -620,6 +637,12 @@ static char *trimInPlace(char *s) {
   return s;
 }
 
+static void refreshConfiguredDevices() {
+  // Running Matter endpoints and queued jobs must retain their boot-time indices.
+  if (inSetupMode) iohc_rf::reloadFromStore();
+  heltec_ui::markDirty(true, false);
+}
+
 static void handleSerialLine(char *rawLine) {
   char *line = trimInPlace(rawLine);
   if (!line[0]) return;
@@ -636,8 +659,8 @@ static void handleSerialLine(char *rawLine) {
   }
   if (strcmp(line, "poll") == 0) {
     uint8_t cnt = iohc_rf::getBlindCount();
-    iohc_rf::enqueueSceneAll("poll");
-    Serial.printf("{\"ok\":true,\"cmd\":\"poll_all\",\"count\":%u}\n", cnt);
+    bool ok = iohc_rf::enqueueSceneAll("poll");
+    Serial.printf("{\"ok\":%s,\"cmd\":\"poll_all\",\"count\":%u}\n", ok ? "true" : "false", ok ? cnt : 0);
     return;
   }
   if (strcmp(line, "ota_query") == 0) {
@@ -669,7 +692,10 @@ static void handleSerialLine(char *rawLine) {
       return;
     }
     bool force = (strcmp(line, "ota_force") == 0);
-    iohc_store::setForceOta(true, force);
+    if (!iohc_store::setForceOta(true, force)) {
+      Serial.println("{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+      return;
+    }
     Serial.printf("{\"ok\":true,\"cmd\":\"%s\",\"rebooting\":true}\n", line);
     delay(200);
     ESP.restart();
@@ -681,7 +707,10 @@ static void handleSerialLine(char *rawLine) {
     return;
   }
   if (strcmp(line, "gen_key") == 0) {
-    iohc_store::generateRandomKeyAndSrc();
+    if (!iohc_store::generateRandomKeyAndSrc()) {
+      Serial.println("{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+      return;
+    }
     char srcHex[8];
     iohc_codec::toHexBuf(iohc_rf::getSrcAddr(), 3, srcHex, sizeof(srcHex));
     Serial.printf("{\"ok\":true,\"cmd\":\"gen_key\",\"src\":\"%s\"}\n", srcHex);
@@ -701,23 +730,10 @@ static void handleSerialLine(char *rawLine) {
     }
     iohc_rf::DiscoveredDevice found[iohc_store::MAX_DEVICES];
     uint8_t n = iohc_rf::scanPairedDevices(found, iohc_store::MAX_DEVICES);
-    for (uint8_t i = 0; i < n; i++) {
-      auto k = found[i].hasTilt ? iohc_store::CoverKind::VENETIAN_TILT
-                                : iohc_store::CoverKind::ROLLER_LIFT;
-      int ex = iohc_store::findDevice(found[i].dst);
-      if (ex < 0) {
-        char lbl[32];
-        snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
-        iohc_store::upsertDevice(found[i].dst, lbl, k);
-      } else if (found[i].hasTilt) {
-        iohc_store::devices[ex].kind = (uint8_t)iohc_store::CoverKind::VENETIAN_TILT;
-        iohc_store::saveDevices();
-      }
-    }
-    iohc_rf::reloadFromStore();
-    heltec_ui::markDirty(true, false);
-    Serial.printf("{\"ok\":true,\"cmd\":\"scan\",\"found\":%u,\"total\":%u,\"reboot_required\":%s}\n",
-                  n, iohc_rf::getBlindCount(), (!inSetupMode && n > 0) ? "true" : "false");
+    bool ok = iohc_rf::saveDiscoveredDevices(found, n);
+    refreshConfiguredDevices();
+    Serial.printf("{\"ok\":%s,\"cmd\":\"scan\",\"found\":%u,\"total\":%u,\"reboot_required\":%s}\n",
+                  ok ? "true" : "false", n, iohc_store::deviceCount, (!inSetupMode && n > 0) ? "true" : "false");
     return;
   }
   if (strcmp(line, "pair") == 0) {
@@ -728,13 +744,11 @@ static void handleSerialLine(char *rawLine) {
     iohc_rf::DiscoveredDevice d{};
     bool ok = iohc_rf::pairNewDevice(d);
     if (ok) {
-      char lbl[32];
-      snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
-      auto k = d.hasTilt ? iohc_store::CoverKind::VENETIAN_TILT
-                         : iohc_store::CoverKind::ROLLER_LIFT;
-      iohc_store::upsertDevice(d.dst, lbl, k);
-      iohc_rf::reloadFromStore();
-      heltec_ui::markDirty(true, false);
+      if (!iohc_rf::saveDiscoveredDevices(&d, 1)) {
+        Serial.println("{\"ok\":false,\"cmd\":\"pair\",\"err\":\"device_save_failed\"}");
+        return;
+      }
+      refreshConfiguredDevices();
       char hex[8];
       iohc_codec::toHexBuf(d.dst, 3, hex, sizeof(hex));
       Serial.printf("{\"ok\":true,\"cmd\":\"pair\",\"dst\":\"%s\",\"reboot_required\":%s}\n",
@@ -791,24 +805,18 @@ static void handleSerialLine(char *rawLine) {
     uint8_t dst[3];
     bool ok = iohc_codec::parseHex(dstHex, dst, 3) &&
               iohc_store::upsertDevice(dst, lbl, kind);
-    if (ok) {
-      iohc_rf::reloadFromStore();
-      heltec_ui::markDirty(true, false);
-    }
+    if (ok) refreshConfiguredDevices();
     Serial.printf("{\"ok\":%s,\"cmd\":\"add_dev\",\"total\":%u,\"reboot_required\":%s}\n",
-                  ok ? "true" : "false", iohc_rf::getBlindCount(), (ok && !inSetupMode) ? "true" : "false");
+                  ok ? "true" : "false", iohc_store::deviceCount, (ok && !inSetupMode) ? "true" : "false");
     return;
   }
   if (strncmp(line, "del_dev ", 8) == 0) {
     char *dstHex = trimInPlace(line + 8);
     uint8_t dst[3];
     bool ok = iohc_codec::parseHex(dstHex, dst, 3) && iohc_store::removeDevice(dst);
-    if (ok) {
-      iohc_rf::reloadFromStore();
-      heltec_ui::markDirty(true, false);
-    }
+    if (ok) refreshConfiguredDevices();
     Serial.printf("{\"ok\":%s,\"cmd\":\"del_dev\",\"total\":%u,\"reboot_required\":%s}\n",
-                  ok ? "true" : "false", iohc_rf::getBlindCount(), (ok && !inSetupMode) ? "true" : "false");
+                  ok ? "true" : "false", iohc_store::deviceCount, (ok && !inSetupMode) ? "true" : "false");
     return;
   }
   if (strncmp(line, "wifi ", 5) == 0) {
@@ -848,8 +856,8 @@ static void handleSerialLine(char *rawLine) {
     return;
   }
   if (strcmp(line, "wifi_clear") == 0) {
-    iohc_store::clearWifi();
-    Serial.println("{\"ok\":true,\"cmd\":\"wifi_clear\"}");
+    bool ok = iohc_store::clearWifi();
+    Serial.printf("{\"ok\":%s,\"cmd\":\"wifi_clear\"}\n", ok ? "true" : "false");
     heltec_ui::markDirty(true, false);
     return;
   }
@@ -872,6 +880,15 @@ static void pumpSerial() {
       serialBuf[serialLen++] = c;
     }
   }
+}
+
+static void ensureRfTask() {
+  if (rfTaskStarted) return;
+  uint32_t now = millis();
+  if (lastRfStartAttemptMs && now - lastRfStartAttemptMs < 5000UL) return;
+  lastRfStartAttemptMs = now;
+  rfTaskStarted = iohc_rf::startTask();
+  if (!rfTaskStarted) Serial.println("{\"evt\":\"error\",\"err\":\"rf_task_create_failed\"}");
 }
 
 void setup() {
@@ -943,9 +960,7 @@ void setup() {
   inSetupMode = forcedSetup || needsOnboarding;
 
   if (inSetupMode) {
-    if (!iohc_rf::startTask()) {
-      Serial.println("{\"evt\":\"fatal\",\"err\":\"rf_task_create_failed\"}");
-    }
+    ensureRfTask();
     setup_portal::setStateChangedCallback([]() { heltec_ui::markDirty(true, false); });
     setup_portal::begin();
     heltec_ui::begin();
@@ -993,6 +1008,7 @@ void loop() {
   pumpSerial();
 
   if (inSetupMode) {
+    ensureRfTask();
     setup_portal::loop();
     heltec_ui::loop();
     delay(2);
@@ -1022,13 +1038,12 @@ void loop() {
     }
   }
 
-  if (!heltec_ui::isReady() && matterBootDone &&
-      (bleRamReclaimed || (millis() - matterStartedMs) > 6000UL)) {
-    if (!iohc_rf::startTask()) {
-      Serial.println("{\"evt\":\"fatal\",\"err\":\"rf_task_create_failed\"}");
+  if (matterBootDone && (bleRamReclaimed || (millis() - matterStartedMs) > 6000UL)) {
+    ensureRfTask();
+    if (!heltec_ui::isReady()) {
+      heltec_ui::begin();
+      heltec_ui::markDirty(true, true);
     }
-    heltec_ui::begin();
-    heltec_ui::markDirty(true, true);
   }
 
   if (decommissionPending) {
@@ -1040,19 +1055,16 @@ void loop() {
     matterStateEvent = true;
   }
 
-  // Wait for Matter + BLE reclaim + initial EPD bring-up to settle before initial 868 MHz polls
-  if (initialPollPending && iohc_rf::hasKey() && iohc_rf::getBlindCount() > 0 &&
-      matterBootDone && heltec_ui::isReady() &&
-      (bleRamReclaimed || (millis() - matterStartedMs) > 6000UL) &&
-      (millis() - matterStartedMs) > 2500UL) {
-    initialPollPending = false;
-    iohc_rf::enqueueSceneAll("poll");
+  static uint32_t lastInitialPollAttemptMs = 0;
+  if (initialPollPending && rfTaskStarted && iohc_rf::hasKey() && iohc_rf::getBlindCount() > 0 &&
+      (millis() - matterStartedMs) > 2500UL && millis() - lastInitialPollAttemptMs >= 1000UL) {
+    lastInitialPollAttemptMs = millis();
+    initialPollPending = !iohc_rf::enqueueSceneAll("poll");
   }
 
   uint8_t bCount = iohc_rf::getBlindCount();
   for (uint8_t i = 0; i < bCount; i++) {
-    if (matterSyncNeeded[i]) {
-      matterSyncNeeded[i] = false;
+    if (matterSyncNeeded[i].exchange(false)) {
       pushBlindStateToMatter(i);
     }
   }

@@ -210,7 +210,7 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
 </div>
 
 <div class="card">
-  <h2><span>4. Firmware Updates (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0.2</span></h2>
+  <h2><span>4. Firmware Updates (HTTP OTA / .bin)</span><span id="bFw" class="badge b-ok">v2.0.3</span></h2>
   <label>Manifest URL (GitHub Pages / custom HTTP(S) server)</label>
   <input id="otaUrl" placeholder="https://example.com/iohc-matter/manifest.json">
   <label style="display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--fg);cursor:pointer">
@@ -288,7 +288,7 @@ async function refresh(){
   $('btnScan').disabled=!st.has_key;
   $('btnPair').disabled=!st.has_key;
   $('bFw').textContent=st.fw;
-  if(st.ota_url && !$('otaUrl').value) $('otaUrl').value=st.ota_url;
+  if(st.ota_url && !$('otaUrl').value && document.activeElement!==$('otaUrl')) $('otaUrl').value=st.ota_url;
   $('otaAuto').checked=!!st.auto_ota;
   $('btnOtaNet').disabled=!(st.has_wifi && (st.ota_url || $('otaUrl').value.trim()));
   if(!editingDst) renderDevs();
@@ -353,14 +353,18 @@ function renderSniffed(){
   st.sniffed.forEach(s=>{
     const el=document.createElement('div'); el.className='net';
     el.innerHTML=`<span class="mono">${esc(s.dst)} (${Math.round(s.rssi)} dBm, ${s.hasTilt?'with tilt':'no tilt'})</span><span>+ Add</span>`;
-    el.onclick=async()=>{await post('/api/dev/save',{dst:s.dst,label:'Blind '+s.dst,kind:s.hasTilt?0:1});refresh();};
+    el.onclick=async()=>{
+      const r=await post('/api/dev/save',{dst:s.dst,label:'Blind '+s.dst,kind:s.hasTilt?0:1});
+      if(!r.ok) show('mDev','Device could not be saved.');
+      refresh();
+    };
     box.appendChild(el);
   });
 }
 async function sceneAll(cmd){
   show('mAll',`Sending "${cmd}" to all blinds…`);
-  await post('/api/all',{cmd});
-  show('mAll',`Command "${cmd}" queued.`);
+  const r=await post('/api/all',{cmd});
+  show('mAll',r.ok?`Command "${cmd}" queued.`:'Scene not queued. Check devices or try again.');
   setTimeout(refresh,1500);
 }
 async function setPos(dst,pos){
@@ -388,7 +392,7 @@ async function scanWifi(){
   show('mWifi',`Found ${nets.length} network(s).`);
 }
 async function saveWifi(){
-  const ssid=$('wSsid').value.trim(), pass=$('wPass').value;
+  const ssid=$('wSsid').value, pass=$('wPass').value;
   if(!ssid){show('mWifi','Please enter a Wi-Fi SSID.');return;}
   const r=await post('/api/wifi',{ssid,pass});
   show('mWifi',r.ok?'Wi-Fi saved to NVS.':'Save failed.');
@@ -408,7 +412,7 @@ async function genKey(){
 async function saveKey(){
   const key=$('kHex').value.trim(), src=$('sHex').value.trim();
   const r=await post('/api/key/set',{key,src});
-  show('mKey',r.ok?'Key saved to NVS.':'Invalid key (must be 32 hex characters).');
+  show('mKey',r.ok?'Key saved to NVS.':'Check key, node ID and NVS storage.');
   refresh();
 }
 async function scanPaired(){
@@ -424,27 +428,28 @@ async function pairNew(){
   show('mDev','Searching for a motor in pairing mode (0x28, ~10 s)… Press PROG.');
   const r=await post('/api/pair_new');
   $('btnPair').disabled=false;
-  show('mDev',r.ok?`Motor ${r.dst} paired successfully!`:'No motor responded.');
+  show('mDev',r.ok?`Motor ${r.dst} paired successfully!`:'Pairing or device save failed.');
   refresh();
 }
 async function saveDev(dst,i){
   const label=$('dl_'+i).value.trim(), kind=$('dk_'+i).value;
   editingDst=null;
-  await post('/api/dev/save',{dst,label,kind});
-  show('mDev',`Saved: ${label}`);
+  const r=await post('/api/dev/save',{dst,label,kind});
+  show('mDev',r.ok?`Saved: ${label}`:'Device could not be saved.');
   refresh();
 }
 async function addManual(){
   const dst=$('mDst').value.trim(), label=$('mLbl').value.trim(), kind=$('mKind').value;
   const r=await post('/api/dev/save',{dst,label,kind});
-  if(!r.ok){show('mDev','Invalid 6-hex address or device list full.');return;}
+  if(!r.ok){show('mDev','Cannot save device. Check address, device limit and NVS storage.');return;}
   $('mDst').value=''; $('mLbl').value='';
   show('mDev','Device added.');
   refresh();
 }
 async function delDev(dst){
   editingDst=null;
-  await post('/api/dev/delete',{dst});
+  const r=await post('/api/dev/delete',{dst});
+  if(!r.ok) show('mDev','Device could not be removed.');
   refresh();
 }
 async function testDev(dst,cmd){
@@ -456,7 +461,7 @@ async function testDev(dst,cmd){
 async function saveOtaUrl(){
   const url=$('otaUrl').value.trim();
   const r=await post('/api/ota/url',{url});
-  show('mOta',r.ok?'OTA URL saved to NVS.':'Invalid URL (must start with http:// or https://).');
+  show('mOta',r.ok?'OTA URL saved to NVS.':'Cannot save OTA URL. Check URL and NVS storage.');
   refresh();
 }
 async function saveAutoOta(en){
@@ -467,11 +472,11 @@ async function startOnlineOta(){
   const url=$('otaUrl').value.trim();
   if(url){
     const s=await post('/api/ota/url',{url});
-    if(!s.ok){show('mOta','Invalid OTA URL.');return;}
+    if(!s.ok){show('mOta','Cannot save OTA URL. Check URL and NVS storage.');return;}
   }
   if(!confirm('The bridge will reboot into OTA mode, download the latest firmware from the web, and return to Matter mode. Continue?')) return;
   const r=await post('/api/ota/online',{});
-  show('mOta',r.ok?'Starting HTTP/HTTPS OTA update — watch progress on the E-Ink screen!':'Missing Wi-Fi or OTA URL.');
+  show('mOta',r.ok?'Starting HTTP/HTTPS OTA update — watch progress on the E-Ink screen!':'Check Wi-Fi, OTA URL and NVS storage.');
 }
 async function uploadOtaBin(){
   const inp=$('otaFile');
@@ -497,7 +502,7 @@ async function finishSetup(){
   if(r.ok){
     show('mFin','Done! Rebooting into Matter mode — scan the Matter QR code on the E-Ink display.');
     $('btnFinish').disabled=true;
-  }
+  }else show('mFin','Cannot save boot mode. Check NVS storage.');
 }
 refresh();
 setInterval(()=>{if(!editingDst) refresh();},3500);
@@ -517,7 +522,7 @@ static String buildStateJson() {
   String s;
   s.reserve(1400);
   s += "{\"board\":\""; s += BOARD_NAME;
-  s += "\",\"fw\":\"iohc-matter-2.0.2\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
+  s += "\",\"fw\":\"iohc-matter-2.0.3\",\"ap_ssid\":\""; s += jsonEscStr(apSsid);
   s += "\",\"has_wifi\":"; s += iohc_store::wifiSsid[0] ? "true" : "false";
   s += ",\"wifi_ssid\":\""; s += jsonEscStr(iohc_store::wifiSsid);
   s += "\",\"ota_url\":\""; s += jsonEscStr(iohc_store::otaManifestUrl);
@@ -564,7 +569,7 @@ static String buildBackupJson() {
   char hex[36];
   String s;
   s.reserve(1024);
-  s += "{\n  \"fw\": \"iohc-matter-2.0.2\",\n  \"src\": \"";
+  s += "{\n  \"fw\": \"iohc-matter-2.0.3\",\n  \"src\": \"";
   s += iohc_codec::toHexBuf(iohc_store::srcAddr, 3, hex, sizeof(hex));
   s += "\",\n  \"system_key\": \"";
   if (iohc_store::hasSystemKey) s += iohc_codec::toHexBuf(iohc_store::systemKey, 16, hex, sizeof(hex));
@@ -653,7 +658,6 @@ bool begin() {
   server->on("/api/wifi", HTTP_POST, []() {
     String ssid = server->arg("ssid");
     String pass = server->arg("pass");
-    ssid.trim();
     bool ok = iohc_store::saveWifi(ssid.c_str(), pass.c_str());
     if (ok && onStateChanged) onStateChanged();
     server->send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
@@ -668,7 +672,10 @@ bool begin() {
   });
 
   server->on("/api/key/generate", HTTP_POST, []() {
-    iohc_store::generateRandomKeyAndSrc();
+    if (!iohc_store::generateRandomKeyAndSrc()) {
+      server->send(200, "application/json", "{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+      return;
+    }
     if (onStateChanged) onStateChanged();
     char hex[8];
     char resp[48];
@@ -693,24 +700,12 @@ bool begin() {
     }
     iohc_rf::DiscoveredDevice found[iohc_store::MAX_DEVICES];
     uint8_t n = iohc_rf::scanPairedDevices(found, iohc_store::MAX_DEVICES);
-    for (uint8_t i = 0; i < n; i++) {
-      auto kind = found[i].hasTilt ? iohc_store::CoverKind::VENETIAN_TILT
-                                   : iohc_store::CoverKind::ROLLER_LIFT;
-      int existing = iohc_store::findDevice(found[i].dst);
-      if (existing < 0) {
-        char lbl[32];
-        snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
-        iohc_store::upsertDevice(found[i].dst, lbl, kind);
-      } else if (found[i].hasTilt && iohc_store::devices[existing].kind != (uint8_t)iohc_store::CoverKind::VENETIAN_TILT) {
-        iohc_store::devices[existing].kind = (uint8_t)iohc_store::CoverKind::VENETIAN_TILT;
-        iohc_store::saveDevices();
-      }
-    }
+    bool ok = iohc_rf::saveDiscoveredDevices(found, n);
     iohc_rf::reloadFromStore();
-    iohc_rf::enqueueSceneAll("poll");
+    if (ok && iohc_rf::getBlindCount()) ok = iohc_rf::enqueueSceneAll("poll");
     if (onStateChanged) onStateChanged();
     char resp[40];
-    snprintf(resp, sizeof(resp), "{\"ok\":true,\"count\":%u}", (unsigned)n);
+    snprintf(resp, sizeof(resp), "{\"ok\":%s,\"count\":%u}", ok ? "true" : "false", (unsigned)n);
     server->send(200, "application/json", resp);
   });
 
@@ -721,12 +716,7 @@ bool begin() {
     }
     iohc_rf::DiscoveredDevice d{};
     bool ok = iohc_rf::pairNewDevice(d);
-    if (ok) {
-      char lbl[32];
-      snprintf(lbl, sizeof(lbl), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
-      auto kind = d.hasTilt ? iohc_store::CoverKind::VENETIAN_TILT
-                            : iohc_store::CoverKind::ROLLER_LIFT;
-      iohc_store::upsertDevice(d.dst, lbl, kind);
+    if (ok && iohc_rf::saveDiscoveredDevices(&d, 1)) {
       iohc_rf::reloadFromStore();
       if (onStateChanged) onStateChanged();
       char hex[8];
@@ -799,8 +789,8 @@ bool begin() {
   server->on("/api/all", HTTP_POST, []() {
     String cmd = server->arg("cmd");
     cmd.trim();
-    iohc_rf::enqueueSceneAll(cmd.c_str());
-    server->send(200, "application/json", "{\"ok\":true}");
+    bool ok = iohc_rf::enqueueSceneAll(cmd.c_str());
+    server->send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
   });
 
   server->on("/api/ota/url", HTTP_POST, []() {
@@ -821,8 +811,10 @@ bool begin() {
       server->send(200, "application/json", "{\"ok\":false}");
       return;
     }
-    iohc_store::setForceSetup(false);
-    iohc_store::setForceOta(true, false);
+    if (!iohc_store::setForceSetup(false) || !iohc_store::setForceOta(true, false)) {
+      server->send(200, "application/json", "{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+      return;
+    }
     rebootScheduled = true;
     rebootAtMs = millis() + 500UL;
     server->send(200, "application/json", "{\"ok\":true}");
@@ -833,7 +825,6 @@ bool begin() {
       []() {
         bool ok = !webOtaFailed && webOtaBytes >= 65536UL;
         if (ok) {
-          iohc_store::setForceSetup(false);
           rebootScheduled = true;
           rebootAtMs = millis() + 600UL;
           server->send(200, "application/json", "{\"ok\":true}");
@@ -893,6 +884,11 @@ bool begin() {
             snprintf(webOtaErr, sizeof(webOtaErr), "ota_end_0x%x", (unsigned)eerr);
             return;
           }
+          if (!iohc_store::setForceSetup(false)) {
+            webOtaFailed = true;
+            snprintf(webOtaErr, sizeof(webOtaErr), "nvs_write_failed");
+            return;
+          }
           esp_err_t serr = esp_ota_set_boot_partition(webOtaPart);
           if (serr != ESP_OK) {
             webOtaFailed = true;
@@ -911,7 +907,10 @@ bool begin() {
       });
 
   server->on("/api/finish", HTTP_POST, []() {
-    iohc_store::setForceSetup(false);
+    if (!iohc_store::setForceSetup(false)) {
+      server->send(200, "application/json", "{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+      return;
+    }
     rebootScheduled = true;
     rebootAtMs = millis() + 500UL;
     server->send(200, "application/json", "{\"ok\":true}");

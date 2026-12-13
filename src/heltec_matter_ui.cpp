@@ -573,7 +573,7 @@ static void drawStatusInfoScreen(const iohc_rf::BlindInfo *snap, uint8_t total,
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("DIAGNOSTICS & INFO");
-  drawRight("v2.0.2", SCR_W - 6, 5, WHITE);
+  drawRight("v2.0.3", SCR_W - 6, 5, WHITE);
 
   epd->drawRoundRect(2, 20, 122, 85, 4, BLACK);
   epd->fillRect(2, 20, 122, 13, BLACK);
@@ -741,7 +741,7 @@ void drawOtaProgress(const char *title, const char *detail, int pct) {
   epd->setTextColor(WHITE);
   epd->setCursor(6, 5);
   epd->print("HTTP/HTTPS OTA");
-  drawRight("v2.0.2", SCR_W - 6, 5, WHITE);
+  drawRight("v2.0.3", SCR_W - 6, 5, WHITE);
 
   drawCentered(title ? title : "FIRMWARE UPDATE", SCR_W / 2, 30, BLACK);
   if (detail && detail[0]) {
@@ -814,15 +814,15 @@ static void executeDoubleClick() {
     static const char *SCENES[4] = {"open", "shade", "close", "stop"};
     static const char *LABELS[4] = {"Sent: OPEN ALL", "Sent: SHADE ALL", "Sent: CLOSE ALL", "Sent: STOP ALL"};
     blinkLed(2, 50, 50);
-    iohc_rf::enqueueSceneAll(SCENES[quickSel]);
+    bool ok = iohc_rf::enqueueSceneAll(SCENES[quickSel]);
     activeView = View::DASHBOARD;
-    showToast(LABELS[quickSel], 3200);
+    showToast(ok ? LABELS[quickSel] : "Scene not queued", 3200);
     return;
   }
 
   blinkLed(2, 40, 40);
-  iohc_rf::enqueueSceneAll("poll");
-  showToast("Polling all blinds...", 2600);
+  bool ok = iohc_rf::enqueueSceneAll("poll");
+  showToast(ok ? "Polling all blinds..." : "Poll not queued", 2600);
 }
 
 static void handlePrgButton() {

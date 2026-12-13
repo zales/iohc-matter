@@ -1,7 +1,7 @@
 #pragma once
 // Persistent NVS storage for iohc-matter bridge configuration:
-//   - Wi-Fi STA credentials ("wssid", "wpass") stored in fixed char[] buffers (zero heap)
-//   - Somfy 2W AES system key & hub address ("syskey", "src")
+//   - Wi-Fi STA credentials ("wifi", legacy "wssid"/"wpass")
+//   - Somfy 2W AES system key & hub address ("radio", legacy "syskey"/"src")
 //   - Dynamic list of 1..16 Somfy 2W devices ("devs")
 //   - One-shot Setup Portal trigger ("fsetup")
 // All stored in NVS namespace "iohc" — survives reflashing & Matter.decommission().
@@ -42,13 +42,12 @@ extern bool autoOtaEnabled;
 extern uint32_t lastOtaCheckDay;  // YYYYMMDD persisted in NVS to prevent 01:00 reboot loops
 
 void loadAll();
-bool saveKeyAndSrc();
+bool saveKeyAndSrc(const uint8_t key[16], const uint8_t src[3]);
 bool saveWifi(const char *ssid, const char *pass);
-void clearWifi();
+bool clearWifi();
 bool saveOtaUrl(const char *url);
 bool saveAutoOta(bool enabled);
 bool saveLastOtaCheckDay(uint32_t yyyymmdd);
-bool saveDevices();
 int findDevice(const uint8_t dst[3]);
 bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
                   const char *customShort = nullptr);
@@ -57,6 +56,6 @@ bool setForceSetup(bool enable);
 bool consumeForceSetup();
 bool setForceOta(bool enable, bool forceInstall = false);
 bool consumeForceOta(bool &forceInstallOut);
-void generateRandomKeyAndSrc();
+bool generateRandomKeyAndSrc();
 
 }  // namespace iohc_store

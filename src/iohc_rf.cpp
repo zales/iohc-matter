@@ -1,4 +1,5 @@
 #include "iohc_rf.h"
+#include "iohc_jobs.h"
 #include <Arduino.h>
 #include <SPI.h>
 #include <RadioLib.h>
@@ -26,17 +27,7 @@ static uint8_t sniffedCount = 0;
 static StatusCallback onBlindStatus = nullptr;
 static KeyExtractedCallback onKeyExtracted = nullptr;
 
-struct RfJob {
-  uint8_t blindIdx;
-  JobType type;
-  uint8_t value;
-};
-
-static constexpr uint8_t JOB_QUEUE_CAP = 32;
-static RfJob jobQueue[JOB_QUEUE_CAP];
-static uint8_t jobHead = 0, jobTail = 0;
-
-static portMUX_TYPE jobMux = portMUX_INITIALIZER_UNLOCKED;
+static JobQueue jobQueue;
 static portMUX_TYPE stateMux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t radioMutex = nullptr;
 static TaskHandle_t rfTaskHandle = nullptr;
@@ -315,7 +306,7 @@ static void recordSniffed(const uint8_t src[3], float rssi, bool hasTilt) {
 
 static void applyStatusFrame(const uint8_t src[3], uint8_t cmd, const uint8_t *d, uint8_t dlen, float rssi) {
   iohc_codec::ParsedStatus ps{};
-  iohc_codec::parseStatusPayload(cmd, d, dlen, ps);
+  if (!iohc_codec::parseStatusPayload(cmd, d, dlen, ps)) return;
 
   int idx = -1;
   portENTER_CRITICAL(&stateMux);
@@ -323,6 +314,7 @@ static void applyStatusFrame(const uint8_t src[3], uint8_t cmd, const uint8_t *d
   if (idx >= 0) {
     BlindInfo &b = blinds[idx];
     b.seen = true;
+    b.pollFailures = 0;
     b.lastSeenMs = millis();
     b.state = ps.state;
     b.rssi = rssi;
@@ -335,7 +327,7 @@ static void applyStatusFrame(const uint8_t src[3], uint8_t cmd, const uint8_t *d
     if (ps.state == 4) {
       uint32_t waitMs = (ps.remS > 0 && ps.remS < 60) ? ((uint32_t)(ps.remS + 2) * 1000UL) : 3500UL;
       if (waitMs < 2500UL) waitMs = 2500UL;
-      b.nextPollMs = millis() + waitMs;
+      b.nextPollMs = (millis() + waitMs) | 1UL;
     } else {
       b.nextPollMs = 0;
     }
@@ -393,7 +385,7 @@ static bool execute2WByDstLocked(const uint8_t dst[3], const uint8_t *payload, u
     iohc::Frame ans{};
     float rssiAns = 0;
     if (waitForFrame(dst, 0xFF, 400, ans, rssiAns)) {
-      if (ans.cmd == 0x04) {
+      if (ans.cmd == 0x04 && ans.dataLen >= 6) {
         if (gotStatusOut) *gotStatusOut = true;
         applyStatusFrame(dst, ans.cmd, ans.data, ans.dataLen, rssiAns);
         return true;
@@ -438,7 +430,7 @@ static bool pollByDstLocked(const uint8_t dst[3], bool *hasTiltOut = nullptr) {
         transmitFrame(auth, ch, PREAMBLE_RESP_BITS);
         if (!waitForFrame(dst, 0xFF, 400, ans, rssi)) continue;
       }
-      if (ans.cmd == 0x04) {
+      if (ans.cmd == 0x04 && ans.dataLen >= 6) {
         if (hasTiltOut) {
           bool tiltPresent = (ans.dataLen >= 15 && ans.data[12] == 0x20 &&
                               iohc_codec::wireToOpenPct((uint16_t)(((uint16_t)ans.data[13] << 8) | ans.data[14])) >= 0);
@@ -563,18 +555,6 @@ static bool sendTiltLocked(uint8_t idx, int openPct) {
   return ok;
 }
 
-static bool dequeueJob(RfJob &out) {
-  portENTER_CRITICAL(&jobMux);
-  if (jobHead == jobTail) {
-    portEXIT_CRITICAL(&jobMux);
-    return false;
-  }
-  out = jobQueue[jobHead];
-  jobHead = (jobHead + 1) % JOB_QUEUE_CAP;
-  portEXIT_CRITICAL(&jobMux);
-  return true;
-}
-
 static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
   if (extCtx.state == ExtractState::DISARMED) return;
 
@@ -647,10 +627,11 @@ static void handleExtractionFrameLocked(const iohc::Frame &f, int rxCh) {
       cfm.cmd = 0x33;
       transmitFrame(cfm, rxCh, PREAMBLE_RESP_BITS);
 
-      memcpy(iohc_store::systemKey, extCtx.recoveredKey, 16);
-      memcpy(iohc_store::srcAddr, extCtx.hubId, 3);
-      iohc_store::hasSystemKey = true;
-      iohc_store::saveKeyAndSrc();
+      if (!iohc_store::saveKeyAndSrc(extCtx.recoveredKey, extCtx.hubId)) {
+        extCtx.state = ExtractState::DISARMED;
+        Serial.println("{\"ok\":false,\"err\":\"nvs_write_failed\"}");
+        return;
+      }
       char hubHex[8];
       iohc_codec::toHexBuf(extCtx.hubId, 3, hubHex, sizeof(hubHex));
       Serial.printf("{\"evt\":\"key_extracted\",\"hub\":\"%s\"}\n", hubHex);
@@ -698,7 +679,18 @@ static bool processJobsAndRxLocked() {
 
   // 1. Drain any queued RF jobs from Matter callbacks / UI / Serial
   RfJob job{};
-  if (dequeueJob(job)) {
+  uint32_t expired = 0;
+  portENTER_CRITICAL(&stateMux);
+  for (uint8_t i = 0; i < blindCount; ++i) {
+    if (expireMotion(blinds[i], now)) expired |= 1UL << i;
+  }
+  bool haveJob = jobQueue.pop(job);
+  portEXIT_CRITICAL(&stateMux);
+  while (expired && onBlindStatus) {
+    onBlindStatus((uint8_t)__builtin_ctz(expired));
+    expired &= expired - 1;
+  }
+  if (haveJob) {
     bool ok = false;
     switch (job.type) {
       case JobType::OPEN:     ok = sendOpenLocked(job.blindIdx); break;
@@ -725,7 +717,12 @@ static bool processJobsAndRxLocked() {
   }
   portEXIT_CRITICAL(&stateMux);
   if (dueIdx >= 0) {
-    pollBlindLocked((uint8_t)dueIdx);
+    if (!pollBlindLocked((uint8_t)dueIdx)) {
+      portENTER_CRITICAL(&stateMux);
+      bool lost = failedFollowUp(blinds[dueIdx], millis());
+      portEXIT_CRITICAL(&stateMux);
+      if (lost && onBlindStatus) onBlindStatus((uint8_t)dueIdx);
+    }
     return true;
   }
 
@@ -824,22 +821,23 @@ bool setKeyHex(const char *keyHex, const char *srcHex) {
   uint8_t k[16];
   if (!iohc_codec::parseHex(keyHex, k, 16)) return false;
   RadioGuard guard;
-  memcpy(iohc_store::systemKey, k, 16);
-  iohc_store::hasSystemKey = true;
-  if (srcHex && srcHex[0]) {
-    uint8_t a[3];
-    if (iohc_codec::parseHex(srcHex, a, 3)) memcpy(iohc_store::srcAddr, a, 3);
-  }
-  iohc_store::saveKeyAndSrc();
-  return true;
+  uint8_t a[3];
+  if (!srcHex || !srcHex[0]) return iohc_store::saveKeyAndSrc(k, getSrcAddr());
+  if (!iohc_codec::parseHex(srcHex, a, 3)) return false;
+  return iohc_store::saveKeyAndSrc(k, a);
 }
 
 void reloadFromStore() {
+  RadioGuard guard;
   portENTER_CRITICAL(&stateMux);
   BlindInfo prev[MAX_BLINDS];
   uint8_t prevCount = blindCount;
   if (prevCount > 0) memcpy(prev, blinds, prevCount * sizeof(BlindInfo));
 
+  // Setup mode compacts the list on deletion. Remap pending jobs before releasing the radio.
+  for (int i = prevCount - 1; i >= 0; --i) {
+    if (iohc_store::findDevice(prev[i].dst) < 0) jobQueue.removeBlind((uint8_t)i);
+  }
   blindCount = iohc_store::deviceCount;
   if (blindCount > MAX_BLINDS) blindCount = MAX_BLINDS;
 
@@ -863,6 +861,7 @@ void reloadFromStore() {
         blinds[i].targetPos = prev[j].targetPos;
         blinds[i].targetTilt = prev[j].targetTilt;
         blinds[i].state = prev[j].state;
+        blinds[i].pollFailures = prev[j].pollFailures;
         blinds[i].rssi = prev[j].rssi;
         blinds[i].seen = prev[j].seen;
         blinds[i].lastSeenMs = prev[j].lastSeenMs;
@@ -876,39 +875,36 @@ void reloadFromStore() {
 }
 
 bool enqueueJob(uint8_t blindIdx, JobType type, uint8_t value) {
-  if (blindIdx >= getBlindCount()) return false;
-  portENTER_CRITICAL(&jobMux);
-  uint8_t next = (uint8_t)((jobTail + 1) % JOB_QUEUE_CAP);
-  if (next == jobHead) {
-    portEXIT_CRITICAL(&jobMux);
-    return false;
-  }
-  jobQueue[jobTail] = {blindIdx, type, value};
-  jobTail = next;
-  portEXIT_CRITICAL(&jobMux);
-  return true;
+  portENTER_CRITICAL(&stateMux);
+  bool ok = blindIdx < blindCount && jobQueue.push({blindIdx, type, value});
+  portEXIT_CRITICAL(&stateMux);
+  if (!ok) Serial.printf("[RF] Rejected job idx=%u type=%u\n", blindIdx, (unsigned)type);
+  return ok;
 }
 
-void enqueueSceneAll(const char *scene) {
-  if (!scene) return;
-  BlindInfo snap[MAX_BLINDS];
-  uint8_t cnt = getAllBlindsSnapshot(snap, MAX_BLINDS);
-  for (uint8_t i = 0; i < cnt; i++) {
-    if (strcmp(scene, "open") == 0) {
-      enqueueJob(i, JobType::OPEN, 100);
-    } else if (strcmp(scene, "close") == 0) {
-      enqueueJob(i, JobType::CLOSE, 0);
-    } else if (strcmp(scene, "stop") == 0) {
-      enqueueJob(i, JobType::STOP, 0);
-    } else if (strcmp(scene, "shade") == 0) {
-      enqueueJob(i, JobType::CLOSE, 0);
-      if (snap[i].kind == (uint8_t)iohc_store::CoverKind::VENETIAN_TILT) {
-        enqueueJob(i, JobType::SET_TILT, 50);
-      }
-    } else if (strcmp(scene, "poll") == 0) {
-      enqueueJob(i, JobType::POLL, 0);
+bool enqueueSceneAll(const char *scene) {
+  portENTER_CRITICAL(&stateMux);
+  bool ok = jobQueue.scene(scene, blinds, blindCount);
+  portEXIT_CRITICAL(&stateMux);
+  if (!ok) Serial.println("[RF] Scene rejected (invalid scene, no blinds or queue full)");
+  return ok;
+}
+
+bool saveDiscoveredDevices(const DiscoveredDevice *found, uint8_t count) {
+  using iohc_store::CoverKind;
+  for (uint8_t i = 0; i < count; ++i) {
+    const auto &d = found[i];
+    int idx = iohc_store::findDevice(d.dst);
+    if (idx < 0) {
+      char label[32];
+      snprintf(label, sizeof(label), "Blind %u", (unsigned)(iohc_store::deviceCount + 1));
+      if (!iohc_store::upsertDevice(d.dst, label, d.hasTilt ? CoverKind::VENETIAN_TILT : CoverKind::ROLLER_LIFT))
+        return false;
+    } else if (d.hasTilt && iohc_store::devices[idx].kind != (uint8_t)CoverKind::VENETIAN_TILT) {
+      if (!iohc_store::upsertDevice(d.dst, nullptr, CoverKind::VENETIAN_TILT)) return false;
     }
   }
+  return true;
 }
 
 uint8_t getBlindCount() {

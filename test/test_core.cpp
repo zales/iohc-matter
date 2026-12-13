@@ -6,6 +6,7 @@
 #include <cstring>
 #include "iohc_codec.h"
 #include "iohc_crypto.h"
+#include "iohc_jobs.h"
 
 static int g_passed = 0;
 static int g_failed = 0;
@@ -235,12 +236,85 @@ static void testOtaManifestParser() {
   EXPECT_TRUE(!m.hasSha256);
 }
 
+static void testSceneQueue() {
+  using namespace iohc_rf;
+  JobQueue q;
+  BlindInfo blinds[MAX_BLINDS]{};
+  RfJob job{};
+  EXPECT_TRUE(q.scene("poll", blinds, MAX_BLINDS));
+  EXPECT_TRUE(q.scene("shade", blinds, MAX_BLINDS));
+  EXPECT_TRUE(!q.push({0, JobType::OPEN, 100}));
+  EXPECT_TRUE(!q.scene("invalid", blinds, 1));
+  for (uint8_t i = 0; i < MAX_BLINDS; ++i) {
+    EXPECT_TRUE(q.pop(job) && job.blindIdx == i && job.type == JobType::POLL);
+  }
+  for (uint8_t i = 0; i < MAX_BLINDS; ++i) {
+    EXPECT_TRUE(q.pop(job) && job.blindIdx == i && job.type == JobType::CLOSE);
+    EXPECT_TRUE(q.pop(job) && job.blindIdx == i && job.type == JobType::SET_TILT && job.value == 50);
+  }
+  EXPECT_TRUE(!q.pop(job));
+
+  EXPECT_TRUE(q.scene("shade", blinds, MAX_BLINDS));
+  EXPECT_TRUE(!q.scene("shade", blinds, MAX_BLINDS));
+  EXPECT_TRUE(q.scene("open", blinds, MAX_BLINDS));
+  EXPECT_TRUE(q.push({3, JobType::STOP, 0}));
+  EXPECT_TRUE(q.push({3, JobType::STOP, 0}));
+  EXPECT_TRUE(q.pop(job) && job.type == JobType::STOP && job.blindIdx == 3);
+  int remaining = 0;
+  while (q.pop(job)) {
+    EXPECT_TRUE(job.blindIdx != 3);
+    ++remaining;
+  }
+  EXPECT_EQ(remaining, 3 * (MAX_BLINDS - 1));
+
+  EXPECT_TRUE(q.scene("open", blinds, 3));
+  EXPECT_TRUE(q.push({2, JobType::STOP, 0}));
+  q.removeBlind(0);
+  EXPECT_TRUE(q.pop(job) && job.type == JobType::STOP && job.blindIdx == 1);
+  EXPECT_TRUE(q.pop(job) && job.type == JobType::OPEN && job.blindIdx == 0);
+  EXPECT_TRUE(!q.pop(job));
+
+  EXPECT_TRUE(q.scene("shade", blinds, MAX_BLINDS));
+  EXPECT_TRUE(q.scene("close", blinds, MAX_BLINDS));
+  EXPECT_TRUE(q.scene("stop", blinds, MAX_BLINDS));
+  EXPECT_TRUE(q.push({0, JobType::OPEN, 100}));
+  for (uint8_t i = 0; i < MAX_BLINDS; ++i) {
+    EXPECT_TRUE(q.pop(job) && job.type == JobType::STOP && job.blindIdx == i);
+  }
+  EXPECT_TRUE(q.pop(job) && job.type == JobType::OPEN && job.blindIdx == 0);
+  EXPECT_TRUE(!q.pop(job));
+}
+
+static void testMotionRecovery() {
+  using namespace iohc_rf;
+  BlindInfo b{};
+  b.state = 4;
+  b.seen = true;
+  b.pos = 50;
+  b.targetPos = 100;
+  b.lastSeenMs = UINT32_MAX - 4000;
+  EXPECT_TRUE(!failedFollowUp(b, UINT32_MAX - 1000));
+  EXPECT_TRUE(b.state == 4 && b.nextPollMs > 0 && b.nextPollMs < 5000);
+  EXPECT_TRUE(!failedFollowUp(b, b.nextPollMs));
+  EXPECT_TRUE(failedFollowUp(b, b.nextPollMs));
+  EXPECT_TRUE(!b.seen && b.state != 4 && !b.nextPollMs && b.pos == -1 && b.targetPos == -1);
+
+  b.state = 4;
+  b.pollFailures = 0;
+  b.seen = true;
+  EXPECT_TRUE(!expireMotion(b, b.lastSeenMs + 74000));
+  EXPECT_TRUE(expireMotion(b, b.lastSeenMs + 75000));
+  EXPECT_TRUE(!expireMotion(b, b.lastSeenMs + 76000));
+}
+
 int main() {
   testCryptoAndFraming();
   testUtf8AndShortName();
   testHexAndJson();
   testSomfyWireAndStatus();
   testOtaManifestParser();
+  testSceneQueue();
+  testMotionRecovery();
   std::printf("Unit tests finished: %d passed, %d failed\n", g_passed, g_failed);
   return (g_failed == 0) ? 0 : 1;
 }

@@ -87,22 +87,54 @@ class JobQueue {
   }
 };
 
-inline void acceptStatus(BlindInfo &b, const iohc_codec::ParsedStatus &ps, float rssi, uint32_t now) {
+inline int liftPercent(uint8_t kind, int value) {
+  if (value < 0 || kind != (uint8_t)iohc_store::CoverKind::HORIZONTAL_AWNING) return value;
+  return 100 - value;
+}
+
+// EXECUTE replies echo request-dependent fields, not the position layout of a poll.
+inline void recordCommand(BlindInfo &b, JobType action, uint8_t value, const uint8_t *ack,
+                          uint8_t len, uint32_t now) {
+  if (action == JobType::SET_TILT) b.targetTilt = value;
+  else if (action == JobType::SET_POS) b.targetPos = value;
+  else if (action == JobType::OPEN) b.targetPos = 100;
+  else if (action == JobType::CLOSE) b.targetPos = 0;
+  if (ack && len >= 2 && b.seen) {
+    b.lastSeenMs = now;
+    b.pollFailures = 0;
+    if (ack[0] == (uint8_t)MotorState::Moving) b.state = MotorState::Moving;
+  }
+  b.lastRemaining = 0;
+  const uint32_t delay = action == JobType::STOP ? 1200 : action == JobType::SET_TILT ? 2000 : 2500;
+  b.nextPollMs = (now + delay) | 1U;
+}
+
+inline void acceptStatus(BlindInfo &b, const iohc_codec::ParsedStatus &ps, float rssi, uint32_t now,
+                         bool broadcast = false) {
   b.seen = true;
   b.pollFailures = 0;
   b.lastSeenMs = now;
   b.state = ps.state;
   b.rssi = rssi;
-  if (ps.pos >= 0) b.pos = ps.pos;
-  if (ps.targetPos >= 0) b.targetPos = ps.targetPos;
+  if (ps.battery) b.battery = ps.battery;
+  if (ps.pos >= 0) b.pos = liftPercent(b.kind, ps.pos);
+  if (ps.targetPos >= 0) b.targetPos = liftPercent(b.kind, ps.targetPos);
+  // An unsolicited event can precede the final position. Keep the directed read pending.
+  if (broadcast && b.nextPollMs) return;
   if (ps.tilt >= 0) b.tilt = ps.tilt;
   if (ps.targetTilt >= 0) b.targetTilt = ps.targetTilt;
   else if (b.state != MotorState::Moving && ps.tilt >= 0) b.targetTilt = ps.tilt;
 
-  b.nextPollMs = 0;
   if (b.state == MotorState::Moving) {
-    uint32_t waitMs = (ps.remS > 0 && ps.remS < 60) ? (ps.remS + 2) * 1000UL : 3500UL;
+    uint8_t remaining = ps.remS > 0 && ps.remS < 60 ? ps.remS : 0;
+    // A stalled countdown should not keep postponing the next read by the full travel time.
+    uint32_t waitMs = b.lowPower ? 8000U : 3500U;
+    if (remaining && remaining != b.lastRemaining) waitMs = (remaining + 2) * 1000U;
+    b.lastRemaining = remaining;
     b.nextPollMs = (now + waitMs) | 1UL;
+  } else {
+    b.lastRemaining = 0;
+    b.nextPollMs = 0;
   }
 }
 
@@ -110,6 +142,7 @@ inline void markOffline(BlindInfo &b) {
   b.state = MotorState::Offline;
   b.seen = false;
   b.pos = b.tilt = b.targetPos = b.targetTilt = -1;
+  b.battery = b.lastRemaining = 0;
   b.nextPollMs = 0;
 }
 
@@ -120,13 +153,17 @@ inline bool expireMotion(BlindInfo &b, uint32_t now) {
 }
 
 inline bool failedPoll(BlindInfo &b, uint32_t now) {
-  if (!b.seen) return false;
+  // Do not leave a sleeping receiver unreachable for 30 minutes after a missed boot read.
+  if (!b.seen && !b.lowPower) return false;
   if (expireMotion(b, now)) return true;
   if (++b.pollFailures >= 3) {
+    const bool wasSeen = b.seen;
     markOffline(b);
-    return true;
+    b.pollFailures = 0;
+    return wasSeen;
   }
-  if (!b.nextPollMs) b.nextPollMs = (now + 5000UL) | 1UL;
+  const uint32_t retryMs = b.lowPower ? b.pollFailures * 10000U : 5000U;
+  if (!b.nextPollMs) b.nextPollMs = (now + retryMs) | 1U;
   return false;
 }
 
@@ -155,8 +192,9 @@ class BackgroundPoller {
       uint8_t i = (cursor + n) % count;
       const auto &b = blinds[i];
       // Compare ages, not absolute timestamps: millis() wraps every 49.7 days.
-      if ((b.seen && now - b.lastSeenMs < 180000UL) ||
-          (b.lastPollMs && now - b.lastPollMs < 180000UL)) continue;
+      const uint32_t idleMs = b.lowPower ? 1800000U : 180000U;
+      if ((b.seen && now - b.lastSeenMs < idleMs) ||
+          (b.lastPollMs && now - b.lastPollMs < idleMs)) continue;
       cursor = (i + 1) % count;
       return i;
     }

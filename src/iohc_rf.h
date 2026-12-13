@@ -24,6 +24,9 @@ struct BlindInfo {
   int8_t targetTilt;   // -1 = unknown, 0..100
   MotorState state;
   uint8_t pollFailures;
+  bool lowPower;
+  uint8_t battery;
+  uint8_t lastRemaining;
   float rssi;
   bool seen;
   uint32_t lastSeenMs;
@@ -39,6 +42,8 @@ struct DiscoveredDevice {
   float rssi;
   bool hasTilt;
   bool fromPassive;
+  bool lowPower;
+  bool configWarning;
 };
 
 struct DiagStats {
@@ -78,8 +83,15 @@ uint8_t getSniffedSnapshot(DiscoveredDevice *out, uint8_t maxOut);
 DiagStats getDiagStats();
 
 // Mutex-guarded RF onboarding & direct test primitives (safe to call from Setup Portal / Serial)
-bool scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut, uint8_t &count);
-bool pairNewDevice(DiscoveredDevice &outDev);
+enum class PairResult : uint8_t {
+  Ok, Unavailable, NoKey, Busy, Full, Stale, NotFound, InvalidReply, Unsupported,
+  NoHandshake, Refused, NotConfirmed, Unverified, Failed, SaveFailed
+};
+PairResult scanPairedDevices(DiscoveredDevice *out, uint8_t maxOut, uint8_t &count);
+const char *pairResultCode(PairResult result);
+PairResult pairNewDevice(DiscoveredDevice &outDev);
+PairResult scanCandidates(DiscoveredDevice (&out)[MAX_BLINDS], uint8_t &count);
+PairResult pairCandidate(const uint8_t dst[3], DiscoveredDevice &outDev);
 bool testCommandByDst(const uint8_t dst[3], const char *action);
 bool testPosByDst(const uint8_t dst[3], int openPct);
 bool testTiltByDst(const uint8_t dst[3], int openPct);

@@ -206,7 +206,11 @@ static inline uint16_t openPctToWire(int openPct) {
 }
 
 static inline bool isTiltDevType(uint16_t devType) {
-  return (devType == 2 || devType == 6 || devType == 7 || devType == 15 || devType == 16);
+  return devType == 1 || devType == 17 || devType == 18;
+}
+
+static inline bool isCoverDevType(uint16_t type) {
+  return isTiltDevType(type) || type == 2 || type == 3 || type == 10 || type == 16 || type == 19;
 }
 
 enum class MotorState : uint8_t { Moving = 4, Idle = 5, Offline = 0xff };
@@ -218,6 +222,7 @@ struct ParsedStatus {
   int8_t tilt = -1;
   int8_t targetTilt = -1;
   int16_t remS = -1;
+  uint8_t battery = 0;  // 0 not reported, 1 low, 2 normal, 3 full
 };
 
 // Decode Somfy io-homecontrol 0x04 (direct status reply) or 0x71 (broadcast status) payload.
@@ -225,6 +230,7 @@ static inline bool parseStatusPayload(uint8_t cmd, const uint8_t *d, uint8_t dle
   out = ParsedStatus{};
   if (!d) return false;
   if (dlen) out.state = static_cast<MotorState>(d[0]);
+  if (dlen >= 2) out.battery = (d[1] >> 5) & 3;
 
   if (cmd == 0x04 && dlen >= 6) {
     uint16_t mpTarget = (uint16_t)(((uint16_t)d[2] << 8) | d[3]);

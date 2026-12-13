@@ -83,7 +83,7 @@ bool decodeAirFrame(const uint8_t *air, size_t airLen, uint8_t *rawOut, size_t c
   memcpy(fOut.dst, rawOut + off, 3);
   memcpy(fOut.src, rawOut + off + 3, 3);
   fOut.cmd = rawOut[off + 6];
-  size_t suffix = (fOut.ctrl0 & 0x20) ? 8 : 0;
+  size_t suffix = fOut.isTwoWay() ? 0 : 8;
   if (off + 7 + suffix > bodyEnd) return false;
   size_t dlen = bodyEnd - (off + 7 + suffix);
   if (dlen > sizeof(fOut.data)) return false;

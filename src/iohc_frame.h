@@ -13,6 +13,8 @@ struct Frame {
   uint8_t cmd = 0;
   uint8_t data[24] = {0};
   uint8_t dataLen = 0;
+
+  bool isTwoWay() const { return (ctrl0 & 0x20) == 0; }
 };
 
 // Pure protocol primitives (portable across ESP32 and host unit tests)

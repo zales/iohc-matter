@@ -251,7 +251,7 @@ int findDevice(const uint8_t dst[3]) {
   return -1;
 }
 
-bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
+bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind, bool lowPower,
                   const char *customShort) {
   int idx = findDevice(dst);
   const uint8_t oldCount = deviceCount;
@@ -264,7 +264,7 @@ bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
   } else {
     previous = devices[idx];
   }
-  devices[idx].kind = (uint8_t)kind;
+  devices[idx].setProfile(kind, lowPower);
   if (label && label[0]) {
     iohc_codec::copyUtf8Safe(devices[idx].label, sizeof(devices[idx].label), label);
   } else if (devices[idx].label[0] == '\0') {
@@ -275,7 +275,7 @@ bool upsertDevice(const uint8_t dst[3], const char *label, CoverKind kind,
   if (customShort && customShort[0]) {
     strncpy(devices[idx].shortName, customShort, sizeof(devices[idx].shortName) - 1);
     devices[idx].shortName[sizeof(devices[idx].shortName) - 1] = '\0';
-  } else if (label || !devices[idx].shortName[0]) {
+  } else if (!devices[idx].shortName[0] || strcmp(previous.label, devices[idx].label) != 0) {
     iohc_codec::makeShortName(devices[idx].label, devices[idx].shortName, sizeof(devices[idx].shortName));
   }
   if (saveDevices()) return true;

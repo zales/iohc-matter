@@ -16,7 +16,6 @@ namespace phy {
 static portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
 // PHY constants
 static constexpr uint32_t CHANNELS_HZ[3] = {868250000, 868950000, 869850000};
-static constexpr uint32_t BITRATE_BPS = 38400;
 static constexpr uint32_t DEVIATION_HZ = 19200;
 static constexpr uint32_t RX_BW_HZ = 117300;
 static constexpr int8_t TX_POWER_DBM = 14;
@@ -184,6 +183,20 @@ bool captureFastPacket(float &rssiOut, iohc::Frame &frameOut) {
   return ok;
 }
 
+static bool transmitPacket(const uint8_t *air, size_t airLen, size_t preambleBits) {
+  if (preambleBits != startBits(true)) return check(radio.transmit(air, airLen), "transmit");
+
+  // RadioLib 8.0's FSK timeout multiplies bits by 1,000,000 in 32 bits on ESP32.
+  // The 510 ms wake preamble overflows that calculation. Wait for TX_DONE directly.
+  if (!check(radio.startTransmit(air, airLen), "start wake TX")) return false;
+  const uint32_t start = millis();
+  vTaskDelay(pdMS_TO_TICKS(WAKE_MS - 20));
+  while (!digitalRead(PIN_LORA_DIO1) && millis() - start < WAKE_MS + 100) taskYIELD();
+  bool done = (radio.getIrqFlags() & RADIOLIB_SX126X_IRQ_TX_DONE) != 0;
+  if (!check(radio.finishTransmit(), "finish wake TX")) return false;
+  return check(done ? RADIOLIB_ERR_NONE : RADIOLIB_ERR_TX_TIMEOUT, "wake TX");
+}
+
 bool transmitFrame(const iohc::Frame &f, int chIdx, size_t preambleBits) {
   if (!healthy()) return false;
   uint8_t raw[36];
@@ -196,7 +209,7 @@ bool transmitFrame(const iohc::Frame &f, int chIdx, size_t preambleBits) {
   bool sent = standby() && (chIdx == channelIdx || tune(chIdx)) &&
               check(radio.setPreambleLength(preambleBits), "TX preamble") &&
               check(radio.fixedPacketLengthMode(airLen), "TX length") &&
-              check(radio.transmit(air, airLen), "transmit");
+              transmitPacket(air, airLen, preambleBits);
   if (sent) {
     portENTER_CRITICAL(&statsMux);
     txCount++;
@@ -228,7 +241,7 @@ bool waitForFrame(const uint8_t *expectedSrc, uint8_t expectedCmd, uint32_t time
     if (captureFastPacket(rssi, f)) {
       bool srcOk = (!expectedSrc) || (memcmp(f.src, expectedSrc, 3) == 0);
       bool cmdOk = (expectedCmd == 0xFF) || (f.cmd == expectedCmd);
-      if (srcOk && cmdOk) {
+      if (f.isTwoWay() && srcOk && cmdOk && memcmp(f.dst, iohc_store::srcAddr, 3) == 0) {
         outFrame = f;
         outRssi = rssi;
         return true;

@@ -1,6 +1,6 @@
 # Somfy Matter Bridge
 
-Control up to **16 Somfy io-homecontrol 2W blinds, shades and awnings** from Apple Home or Home Assistant. A Heltec Wireless Paper talks to the motors over 868 MHz radio and presents each one as a separate Matter window covering over Wi-Fi.
+Control up to **16 Somfy io-homecontrol 2W blinds, shades, awnings and curtains** from Apple Home or Home Assistant. A Heltec Wireless Paper talks to the motors over 868 MHz radio and presents each one as a separate Matter window covering over Wi-Fi.
 
 **[Install via USB](https://zales.github.io/iohc-matter/)** · [Download firmware](https://github.com/zales/iohc-matter/releases) · [Button controls](#button-controls) · [Build from source](#build-from-source)
 
@@ -11,7 +11,7 @@ Control up to **16 Somfy io-homecontrol 2W blinds, shades and awnings** from App
 ## What you need
 
 - **Heltec Wireless Paper v1.1, v1.1.1 or v1.2** with an 868 MHz antenna. The firmware detects the 2.13-inch E-Ink panel at boot.
-- **Somfy io-homecontrol 2W motors.** Exterior Venetian blinds support lift and tilt. Roller blinds, screens and awnings support lift only.
+- **Somfy io-homecontrol 2W motors.** The bridge supports lift and tilt profiles for Venetian and louvre blinds, and lift profiles for shutters, screens, awnings and curtains. Compatibility depends on the motor model.
 - **2.4 GHz Wi-Fi** and a Matter controller such as Apple Home or Home Assistant.
 - **USB-C data cable** and desktop Chrome, Edge or Brave for installation. No source edits or serial console required.
 
@@ -21,6 +21,36 @@ Control up to **16 Somfy io-homecontrol 2W blinds, shades and awnings** from App
 2. **Join the setup network.** Scan the **Wi-Fi QR code** on the E-Ink display with your phone. If the portal doesn't open, visit [192.168.4.1](http://192.168.4.1/) while connected to `SomfyBridge-XXXX`.
 3. **Configure the bridge.** Save your home Wi-Fi, configure your Somfy 2W system key and add at least one motor. Name each motor and test its controls in the portal. If any of these three settings is missing, the bridge starts in setup mode again.
 4. **Pair once with Matter.** Select **Finish & Start Matter Bridge**. Reconnect your phone to your home Wi-Fi. In Apple Home or Home Assistant, add a Matter device and scan the **new Matter QR code** on the display. The bridge exposes all configured motors together.
+
+### Discovery and motor profiles
+
+Use **Find Paired** for motors that already share your system key. For **Pair with Remote**, put only the intended motor in pairing mode with its own controller. If you have no remote, see [experimental direct discovery](#adding-a-motor-without-a-remote-experimental).
+
+A full search takes about nine seconds, plus time to check new motors. Allow up to 30 seconds for pairing. Both pairing methods require a status reply before saving. If confirmation, verification or saving fails, try **Find Paired** before pairing again. An optional configuration warning means the motor answered a status request but may not send updates on its own.
+
+| Discovered motor (io type) | Default portal profile |
+| --- | --- |
+| Interior or exterior Venetian blind (1, 17), louvre blind (18) | Lift + Tilt |
+| Roller shutter (2), interior blind (10) | Lift only, unless the motor reports tilt |
+| Vertical exterior shade (3) | Exterior shade |
+| Horizontal awning (16) | Horizontal awning — extending means opening |
+| Curtain track (19) | Curtain track |
+
+Discovery excludes non-covering devices and dual-section shutters. A short status reply does not disable a known tilt capability.
+
+**Battery / solar (experimental):** Discovery checks for a sleeping receiver. You can also select **Battery / solar** in the motor editor for a longer wake-up signal and fewer idle polls. Leave always-listening motors on **Mains**. The portal shows low, normal or full charge when reported, not a percentage. Battery operation and the new covering profiles still need physical validation.
+
+### Adding a motor without a remote (experimental)
+
+If the motor already belongs to your 2W system, keep the existing key and use **Find Paired**. A lost remote does not mean the motor is unassigned.
+
+For an **already adjusted motor with no controller assigned**, try the following in the setup portal:
+
+1. Keep the bridge's working key. Only for a fresh installation, choose **New Key** and generate **one** key for all motors.
+2. In step 3, expand **No remote?** and select **Find Motors Without Remote**. This sends a discovery request only. It does not move, pair or save anything.
+3. Within 60 seconds, select **Pair** only for a motor you can positively identify as yours. A reply does not prove that it is unassigned or calibrated. The bridge looks for that same ID, type and manufacturer again, then pairs it and checks for a status reply before saving. If verification or saving fails, use **Find Paired** before trying again.
+
+This reuses the existing pairing discovery protocol. [Somfy's Nina io guide, pp. 53–54](https://asset.somfy.com/Document/b66e40a3-cee2-4537-9e61-5b70f888c6ad_5126991D_Nina_io-FR.pdf#page=53) describes discovery without a previous controller, but compatibility with this bridge has not been verified on an unassigned motor. If nothing responds, consult the motor's installation guide. The bridge cannot set travel limits, direction or slat calibration. Do not reset a working installation to try this.
 
 ## Reading the display
 
@@ -54,18 +84,22 @@ Use **PRG** (GPIO 0) on the Heltec board. After Matter pairing, a short press ad
 
 The check briefly restarts the bridge in update mode, even if no update is available. For a newer version it writes the image to the inactive slot and verifies its SHA-256 before switching slots. To disable automatic checks, clear the nightly update checkbox in the setup portal. Clearing the manifest URL disables web updates across restarts until you set a URL again.
 
-**Upgrading to v2.1.0:** Existing settings and Matter pairings carry over. Motors appear unreachable until the bridge receives their first valid status after a restart. If you downgrade to a version older than v2.0.3, you may need to re-enter Wi-Fi and radio settings.
+**Upgrading to v2.2.0 (build 220):** Existing settings and Matter pairings carry over. Motors appear unreachable until their first valid status after a restart. Earlier records default to **Mains** and keep their previous covering type. Rescanning does not overwrite saved profiles or names. If a motor needs battery wake-up, tilt control or reversed awning travel, edit its profile in the setup portal instead of pairing it again.
+
+Older firmware does not understand the new battery, horizontal awning and curtain profiles. If you downgrade to a version older than v2.0.3, you may also need to re-enter Wi-Fi and radio settings.
 
 ## Serial console
 
 The optional USB console runs at **115200 baud**. In setup mode, motor list edits apply immediately. In Matter mode, `scan`, `pair`, `add_dev` and `del_dev` save changes for the **next reboot**. Until then, `devs`, Matter endpoints and queued commands use the active list.
+
+`devs` reports `low_power` and `battery` (0 = not reported, 1 = low, 2 = normal, 3 = full).
 
 | Purpose | Commands |
 | --- | --- |
 | Status and modes | `status`, `devs`, `poll`, `setup`, `matter`, `reboot`, `decommission` |
 | Wi-Fi | `wifi <ssid> <pass>`, `wifi_clear` |
 | Somfy configuration | `set_key <32hex> [6hex]`, `gen_key`, `extract`, `scan`, `pair` |
-| Motor list | `add_dev <6hex> <tilt\|lift\|awning> <label>`, `del_dev <6hex>` |
+| Motor list | `add_dev <6hex> <tilt\|lift\|awning\|horizontal\|curtain> <label>`, `del_dev <6hex>` |
 | Web updates | `ota_url <url>`, `ota_url clear`, `auto_ota on`, `auto_ota off`, `ota_update`, `ota_force` |
 | Matter OTA | `ota_query` |
 
@@ -89,7 +123,7 @@ pio run -e heltec_paper
 pio run -e heltec_paper -t upload
 ```
 
-The host suite includes a deterministic 120-day simulation with 16 motors, intermittent lost replies and two `millis()` rollovers. It also exercises radio startup failures, Matter reachability writes, competing OTA requests and PRG gestures. This tests the portable firmware logic, not physical radio timing, the Matter stack or flash writes.
+The host suite includes a deterministic 120-day simulation with 16 motors, intermittent lost replies and two `millis()` rollovers. It replays anonymized tilt measurements from the [home_io_control capture corpus](https://github.com/laberning/home_io_control/tree/c59b9c2281ab87244f790555fe8a300145e6d16b/tests/corpus/captures) and exercises discovery retries, power profiles, radio startup failures, Matter reachability writes, competing OTA requests and PRG gestures. This tests the portable firmware logic, not physical radio timing, the Matter stack or flash writes.
 
 ### Package the installer
 
@@ -122,7 +156,9 @@ The bridge loads configured motors before initializing the radio. A radio fault 
 
 The command queue accepts a whole scene or rejects it. A 16-motor Shade scene fits behind 16 startup polls. Stop takes priority after the current radio transaction and cancels older queued movements for that motor.
 
-Each motor starts unreachable in Matter until its first valid status. When idle, the bridge checks at most one stale motor every 30 seconds, skipping motors seen or polled in the last three minutes. A missed poll of a previously reachable motor schedules two retries at five-second intervals. Three failed polls, or 75 seconds of motion without a valid status, clear the cached positions and mark the motor unreachable. A fresh status restores reachability.
+Command acknowledgements are not position reports. After a command, the bridge requests status and schedules further reads using the reported remaining travel time. If that countdown is missing or stalls, the bridge checks again after 3.5 seconds on mains or 8 seconds on battery.
+
+Each motor starts unreachable in Matter until its first valid status. When idle, the bridge checks at most one stale motor every 30 seconds, skipping motors seen or polled in the last three minutes (30 minutes on battery). A missed poll of a previously reachable motor schedules two retries, five seconds apart on mains or after 10 and 20 seconds on battery. Three failed polls, or 75 seconds of motion without a fresh response, clear the cached positions and mark the motor unreachable. A fresh status restores reachability.
 
 | Area | Source |
 | --- | --- |
@@ -130,7 +166,7 @@ Each motor starts unreachable in Matter until its first valid status. When idle,
 | Matter endpoints and contact status | [matter_bridge.cpp](src/matter_bridge.cpp), [reachability.h](src/reachability.h) |
 | Setup and persistent settings | [setup_portal.cpp](src/setup_portal.cpp), [setup_page.h](src/setup_page.h), [iohc_store.cpp](src/iohc_store.cpp) |
 | Display and PRG button | [heltec_matter_ui.cpp](src/heltec_matter_ui.cpp), [prg_button.h](src/prg_button.h) |
-| Radio, scenes and motion recovery | [radio_startup.h](src/radio_startup.h), [radio_driver.cpp](src/radio_driver.cpp), [iohc_rf.cpp](src/iohc_rf.cpp), [iohc_jobs.h](src/iohc_jobs.h) |
+| Radio, pairing, scenes and motion recovery | [radio_startup.h](src/radio_startup.h), [radio_driver.cpp](src/radio_driver.cpp), [iohc_rf.cpp](src/iohc_rf.cpp), [pairing_candidates.h](src/pairing_candidates.h), [iohc_jobs.h](src/iohc_jobs.h) |
 | Protocol, cryptography and host tests | [iohc_frame.cpp](src/iohc_frame.cpp), [iohc_codec.h](src/iohc_codec.h), [iohc_crypto.cpp](src/iohc_crypto.cpp), [test_core.cpp](test/test_core.cpp) |
 | Web and Matter OTA | [http_ota.cpp](src/http_ota.cpp), [matter_ota.cpp](src/matter_ota.cpp), [ota_gate.h](src/ota_gate.h) |
 | Release packaging | [make_ota_release.py](scripts/make_ota_release.py), [make_matter_ota.py](scripts/make_matter_ota.py) |

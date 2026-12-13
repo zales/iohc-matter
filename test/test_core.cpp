@@ -10,7 +10,9 @@
 #include "iohc_frame.h"
 #include "iohc_jobs.h"
 #include "ota_gate.h"
+#include "pairing_candidates.h"
 #include "prg_button.h"
+#include "radio_driver.h"
 #include "radio_startup.h"
 #include "reachability.h"
 
@@ -210,9 +212,155 @@ static void testSomfyWireAndStatus() {
   EXPECT_EQ(ps.tilt, 25);
   EXPECT_EQ(ps.targetTilt, 25);
 
-  EXPECT_TRUE(iohc_codec::isTiltDevType(2));
-  EXPECT_TRUE(iohc_codec::isTiltDevType(16));
-  EXPECT_TRUE(!iohc_codec::isTiltDevType(1));
+  for (int type : {1, 17, 18}) EXPECT_TRUE(iohc_codec::isTiltDevType(type));
+  for (int type : {2, 3, 10, 16, 19}) {
+    EXPECT_TRUE(iohc_codec::isCoverDevType(type));
+    EXPECT_TRUE(!iohc_codec::isTiltDevType(type));
+  }
+  for (int type : {0, 4, 5, 6, 7, 13, 15, 20, 1023}) {
+    EXPECT_TRUE(!iohc_codec::isCoverDevType(type));
+    EXPECT_TRUE(!iohc_codec::isTiltDevType(type));
+  }
+}
+
+static void testTiltExchange() {
+  using namespace iohc_rf;
+  // Anonymized measurements: laberning/home_io_control@c59b9c2, tests/corpus/captures/
+  // exchange/tilt_cover_exchange_ack_echoes_precommand_tilt, statuspoll/tilt_cover_statuspoll_reports_settled_tilt_{before,after}.
+  const uint8_t before[] = {5,0,0xc8,0,0xc8,0,0,0, 0,0,0,0, 0x20,0xc8,0,0};
+  const uint8_t ack[] = {4,0x80,0xc8,0,0x20,0xc8,0,0};
+  const uint8_t after[] = {5,0,0xc8,0,0xc8,0,0,0, 0,0,0,0, 0x20,0x37,0x2c,0};
+  const uint32_t now = UINT32_MAX - 1000;
+  BlindInfo b{};
+  markOffline(b);
+  iohc_codec::ParsedStatus ps{};
+  EXPECT_TRUE(iohc_codec::parseStatusPayload(0x04, before, sizeof(before), ps));
+  acceptStatus(b, ps, -62, now - 500);
+  EXPECT_EQ(b.pos, 0);
+  EXPECT_EQ(b.tilt, 0);
+  recordCommand(b, JobType::SET_TILT, 75, ack, sizeof(ack), now);
+  EXPECT_EQ(b.pos, 0);  // The selector and old angle would decode as 84% lift.
+  EXPECT_EQ(b.targetPos, 0);
+  EXPECT_EQ(b.tilt, 0);
+  EXPECT_EQ(b.targetTilt, 75);
+  EXPECT_EQ(b.state, MotorState::Moving);
+  const uint32_t due = b.nextPollMs;
+  EXPECT_EQ(due, (now + 2000U) | 1U);
+  acceptStatus(b, ps, -62, now + 200, true);
+  EXPECT_EQ(b.nextPollMs, due);
+  EXPECT_EQ(b.targetTilt, 75);
+  EXPECT_EQ(takeDuePoll(&b, 1, due), 0);
+  EXPECT_TRUE(iohc_codec::parseStatusPayload(0x04, after, sizeof(after), ps));
+  acceptStatus(b, ps, -61, due);
+  EXPECT_EQ(b.pos, 0);
+  EXPECT_EQ(b.tilt, 72);
+  EXPECT_EQ(b.targetTilt, 72);
+  EXPECT_TRUE(!b.nextPollMs && b.state == MotorState::Idle);
+  for (auto action : {JobType::OPEN, JobType::CLOSE, JobType::SET_POS, JobType::STOP, JobType::SET_TILT}) {
+    recordCommand(b, action, 30, nullptr, 0, now);
+    EXPECT_TRUE(b.nextPollMs && b.pos == 0 && b.tilt == 72);
+    EXPECT_EQ(b.lastSeenMs, due);
+    b.nextPollMs = 0;
+  }
+}
+
+static void testProfilesAndPolling() {
+  using namespace iohc_rf;
+  using iohc_store::CoverKind;
+  // Version 1 raw bytes, including an existing custom short name.
+  uint8_t bytes[50] = {1,2,3,2,'T','e','s','t'};
+  bytes[36] = 'T';
+  iohc_store::DeviceEntry entry{};
+  memcpy(&entry, bytes, sizeof(entry));
+  EXPECT_EQ(entry.kind(), CoverKind::EXTERIOR_SHADE);
+  EXPECT_TRUE(!entry.lowPower());
+  entry.setProfile(CoverKind::CURTAIN_TRACK, true);
+  memcpy(bytes, &entry, sizeof(entry));
+  iohc_store::DeviceEntry restored{};
+  memcpy(&restored, bytes, sizeof(restored));
+  EXPECT_TRUE(restored.lowPower() && restored.kind() == CoverKind::CURTAIN_TRACK);
+  EXPECT_TRUE(!strcmp(restored.label,"Test") && !strcmp(restored.shortName,"T") && restored.dst[2] == 3);
+  EXPECT_EQ(phy::startBits(true) * 1000U / phy::BITRATE_BPS, 510U);
+  EXPECT_EQ(phy::startBits(false), 400U);
+
+  iohc::Frame f{};
+  f.dataLen = 9;
+  f.data[0] = 4;
+  f.data[5] = 2;
+  f.data[6] = 0xcc;  // Somfy paired horizontal awning, type 16, always listening.
+  const auto awning = discoveryInfo(f, -60);
+  EXPECT_TRUE(!awning.hasTilt && !awning.lowPower);
+  EXPECT_EQ(discoveredKind(awning), CoverKind::HORIZONTAL_AWNING);
+  f.data[6] = 0xcd;
+  EXPECT_TRUE(discoveryInfo(f, -60).lowPower);
+  f.dataLen = 7;
+  EXPECT_TRUE(!discoveryInfo(f, -60).lowPower);
+  f.data[1] = 0xc0;
+  EXPECT_EQ(discoveredKind(discoveryInfo(f, -60)), CoverKind::CURTAIN_TRACK);
+  f.data[0] = 0;
+  EXPECT_EQ(discoveredKind(discoveryInfo(f, -60)), CoverKind::EXTERIOR_SHADE);
+  f.data[1] = 0x80;
+  auto shutter = discoveryInfo(f, -60);
+  EXPECT_EQ(discoveredKind(shutter), CoverKind::ROLLER_LIFT);
+  shutter.hasTilt = true;
+  EXPECT_EQ(discoveredKind(shutter), CoverKind::VENETIAN_TILT);
+
+  BlindInfo b{};
+  b.kind = (uint8_t)discoveredKind(awning);
+  b.lowPower = true;
+  const uint32_t now = UINT32_MAX - 60000;
+  const uint8_t status[] = {4,0x60,0xc8,0,0x32,0,0,12};
+  iohc_codec::ParsedStatus ps{};
+  EXPECT_TRUE(iohc_codec::parseStatusPayload(0x04, status, sizeof(status), ps));
+  acceptStatus(b, ps, -60, now);
+  EXPECT_EQ(b.battery, 3);
+  EXPECT_EQ(b.pos, 25);
+  EXPECT_EQ(b.targetPos, 100);
+  EXPECT_EQ(liftPercent(b.kind, b.pos), 75);
+  EXPECT_EQ(liftPercent(b.kind, -1), -1);
+  EXPECT_EQ(b.nextPollMs - now, 14000U);
+  acceptStatus(b, ps, -60, now + 14000);
+  EXPECT_EQ(b.nextPollMs - now, 22000U);
+  ps.state = MotorState::Idle;
+  acceptStatus(b, ps, -60, now);
+  BackgroundPoller poller;
+  EXPECT_EQ(poller.next(&b, 1, now + 180000), -1);
+  EXPECT_EQ(poller.next(&b, 1, now + 1770000), -1);
+  EXPECT_EQ(poller.next(&b, 1, now + 1800000), 0);
+  uint32_t t = now + 1800000;
+  for (uint32_t delay : {10000U, 20000U}) {
+    EXPECT_TRUE(!failedPoll(b, t));
+    EXPECT_EQ(b.nextPollMs - t, delay);
+    t = b.nextPollMs;
+    EXPECT_EQ(takeDuePoll(&b, 1, t), 0);
+  }
+  EXPECT_TRUE(failedPoll(b, t) && !b.seen && !b.battery && b.lowPower);
+  EXPECT_TRUE(!failedPoll(b, t) && !b.seen && b.nextPollMs);
+  EXPECT_EQ(takeDuePoll(&b, 1, t + 10000), 0);
+  acceptStatus(b, ps, -62, t + 10000);
+  EXPECT_TRUE(b.seen && !b.pollFailures && !b.nextPollMs);
+}
+
+static void testDiscoveryRetries() {
+  using namespace iohc_rf;
+  EXPECT_EQ(pairingReady(false, true, false, 0), PairResult::Unavailable);
+  EXPECT_EQ(pairingReady(true, false, false, 0), PairResult::NoKey);
+  EXPECT_EQ(pairingReady(true, true, true, 0), PairResult::Busy);
+  EXPECT_EQ(pairingReady(true, true, false, MAX_BLINDS), PairResult::Full);
+  EXPECT_EQ(pairingReady(true, true, false, MAX_BLINDS - 1), PairResult::Ok);
+  unsigned elapsed = 0;
+  auto late = confirmDiscovery([&](bool hop, uint32_t timeout) {
+    elapsed += timeout;
+    return hop && timeout >= 1353 ? PairResult::Ok : PairResult::NotFound;
+  });
+  EXPECT_EQ(late, PairResult::Ok);
+  EXPECT_EQ(elapsed, 3000U);
+  for (auto response : {PairResult::NotFound, PairResult::Refused, PairResult::Unavailable}) {
+    unsigned attempts = 0;
+    auto result = confirmDiscovery([&](bool, uint32_t) { ++attempts; return response; });
+    EXPECT_EQ(result, response);
+    EXPECT_EQ(attempts, response == PairResult::NotFound ? 3U : 1U);
+  }
 }
 
 static void testOtaManifestParser() {
@@ -488,6 +636,76 @@ static void testOtaCoordination() {
   EXPECT_TRUE(gate.acquire(Owner::Matter));
 }
 
+static void testPairingCandidates() {
+  using namespace iohc_rf;
+  PairingCandidates scan;
+  DiscoveredDevice results[MAX_BLINDS]{}, selected{};
+  const uint8_t bridge[] = {0x41, 0x10, 0x01};
+  iohc::Frame f{};
+  f.cmd = 0x29;
+  f.dataLen = 7;
+  f.data[0] = 0x04;
+  f.data[1] = 0x41;
+  f.data[5] = 2;
+  memcpy(f.dst, bridge, 3);
+  EXPECT_TRUE(!PairingCandidates::isReplyFor(f, bridge));
+  memcpy(f.src, bridge, 3);
+  EXPECT_TRUE(!PairingCandidates::isReplyFor(f, bridge));
+  f.src[0] = 0x57;
+  f.dst[1]++;
+  EXPECT_TRUE(!PairingCandidates::isReplyFor(f, bridge));
+  f.dst[1]--;
+  f.dataLen = 6;
+  EXPECT_TRUE(!PairingCandidates::isReplyFor(f, bridge));
+  f.dataLen = 7;
+  EXPECT_TRUE(PairingCandidates::isReplyFor(f, bridge));
+  f.ctrl0 = 0x20;
+  EXPECT_TRUE(!PairingCandidates::isReplyFor(f, bridge));
+  f.ctrl0 = 0;
+  f.cmd = 0x2b;
+  EXPECT_TRUE(!PairingCandidates::isReplyFor(f, bridge));
+  EXPECT_TRUE(PairingCandidates::isReplyFor(f, bridge, 0x2b));
+  f.cmd = 0x29;
+
+  auto first = discoveryInfo(f, -56);
+  EXPECT_EQ(first.devType, 17);
+  EXPECT_TRUE(first.hasTilt);
+  EXPECT_EQ(first.subType, 1);
+  scan.add(first);
+  scan.add(discoveryInfo(f, -70));
+  auto other = first;
+  other.dst[2]++;
+  other.devType = 7;  // Gate opener, not a covering.
+  scan.add(other);
+  EXPECT_EQ(scan.finish(10, results), 1);
+  EXPECT_TRUE(!scan.take(other.dst, 11, selected));
+  other.devType = 2;
+  scan.add(other);
+  EXPECT_EQ(scan.finish(UINT32_MAX - 99, results), 2);
+  EXPECT_TRUE(scan.take(other.dst, 59899, selected));
+  EXPECT_TRUE(!PairingCandidates::matches(selected, first));
+  EXPECT_TRUE(!scan.take(first.dst, 59899, selected));
+  other.rssi = -75;
+  EXPECT_TRUE(PairingCandidates::matches(selected, other));
+  other.mfr++;
+  EXPECT_TRUE(!PairingCandidates::matches(selected, other));
+  other.mfr--;
+  other.subType++;
+  EXPECT_TRUE(!PairingCandidates::matches(selected, other));
+
+  scan.add(first);
+  scan.finish(UINT32_MAX - 99, results);
+  EXPECT_TRUE(!scan.take(first.dst, 59900, selected));
+  for (int i = 0; i <= MAX_BLINDS; ++i) {
+    first.dst[2] = i;
+    scan.add(first);
+  }
+  EXPECT_EQ(scan.finish(20, results), MAX_BLINDS);
+  EXPECT_TRUE(!scan.take(first.dst, 21, selected));
+  scan.clear();
+  EXPECT_TRUE(!scan.take(results[0].dst, 22, selected));
+}
+
 static void testPrg() {
   heltec_ui::PrgButton button;
   using Event = heltec_ui::PrgButton::Event;
@@ -517,6 +735,9 @@ int main() {
   testUtf8AndShortName();
   testHexAndJson();
   testSomfyWireAndStatus();
+  testTiltExchange();
+  testProfilesAndPolling();
+  testDiscoveryRetries();
   testOtaManifestParser();
   testSceneQueue();
   testMotionRecovery();
@@ -524,6 +745,7 @@ int main() {
   testBridgeContact();
   testLongRunningPolls();
   testOtaCoordination();
+  testPairingCandidates();
   testPrg();
   std::printf("Unit tests finished: %d passed, %d failed\n", g_passed, g_failed);
   return (g_failed == 0) ? 0 : 1;

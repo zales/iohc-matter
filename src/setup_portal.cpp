@@ -39,6 +39,24 @@ static String jsonEscStr(const char *s) {
   return String(buf);
 }
 
+static void sendPairError(iohc_rf::PairResult result) {
+  const char *err = iohc_rf::pairResultCode(result);
+  server->send(200, "application/json", String("{\"ok\":false,\"err\":\"") + err + "\"}");
+}
+
+static void savePairedMotor(const iohc_rf::DiscoveredDevice &d) {
+  if (!iohc_rf::saveDiscoveredDevices(&d, 1)) {
+    return sendPairError(iohc_rf::PairResult::SaveFailed);
+  }
+  iohc_rf::reloadFromStore();
+  if (onStateChanged) onStateChanged();
+  char hex[8];
+  char resp[72];
+  snprintf(resp, sizeof(resp), "{\"ok\":true,\"dst\":\"%s\",\"config_warning\":%s}",
+           iohc_codec::toHexBuf(d.dst, 3, hex, sizeof(hex)), d.configWarning ? "true" : "false");
+  server->send(200, "application/json", resp);
+}
+
 static void generateApPassword(char *out, size_t len) {
   // Human-readable alphabet (excludes 0/O, 1/I/l to avoid typos if typed manually)
   static const char ALPHA[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -82,6 +100,8 @@ static String buildStateJson() {
     s += "\",\"label\":\""; s += jsonEscStr(b.label);
     s += "\",\"shortName\":\""; s += jsonEscStr(b.name);
     s += "\",\"kind\":"; s += String(b.kind);
+    s += ",\"low_power\":"; s += b.lowPower ? "true" : "false";
+    s += ",\"battery\":"; s += String(b.battery);
     s += ",\"pos\":"; s += String(b.pos);
     s += ",\"tilt\":"; s += String(b.tilt);
     s += ",\"seen\":"; s += b.seen ? "true" : "false";
@@ -122,7 +142,8 @@ static String buildBackupJson() {
     const auto &e = iohc_store::devices[i];
     if (i) s += ",\n";
     s += "    {\"dst\":\""; s += iohc_codec::toHexBuf(e.dst, 3, hex, sizeof(hex));
-    s += "\",\"kind\":"; s += String(e.kind);
+    s += "\",\"kind\":"; s += String(static_cast<uint8_t>(e.kind()));
+    s += ",\"low_power\":"; s += e.lowPower() ? "true" : "false";
     s += ",\"label\":\""; s += jsonEscStr(e.label);
     s += "\"}";
   }
@@ -241,54 +262,72 @@ bool begin() {
   });
 
   server->on("/api/scan_paired", HTTP_POST, []() {
-    if (!iohc_rf::hasKey()) {
-      server->send(200, "application/json", "{\"ok\":false,\"count\":0}");
-      return;
-    }
     iohc_rf::DiscoveredDevice found[iohc_store::MAX_DEVICES];
     uint8_t n = 0;
-    bool ok = iohc_rf::scanPairedDevices(found, iohc_store::MAX_DEVICES, n) &&
-              iohc_rf::saveDiscoveredDevices(found, n);
+    auto result = iohc_rf::scanPairedDevices(found, iohc_store::MAX_DEVICES, n);
+    if (result != iohc_rf::PairResult::Ok) return sendPairError(result);
+    bool ok = iohc_rf::saveDiscoveredDevices(found, n);
     iohc_rf::reloadFromStore();
-    if (ok && iohc_rf::getBlindCount()) ok = iohc_rf::enqueueSceneAll("poll");
     if (onStateChanged) onStateChanged();
+    if (!ok) return sendPairError(iohc_rf::PairResult::SaveFailed);
+    if (n && !iohc_rf::enqueueSceneAll("poll")) return sendPairError(iohc_rf::PairResult::Unavailable);
     char resp[40];
     snprintf(resp, sizeof(resp), "{\"ok\":%s,\"count\":%u}", ok ? "true" : "false", (unsigned)n);
     server->send(200, "application/json", resp);
   });
 
   server->on("/api/pair_new", HTTP_POST, []() {
-    if (!iohc_rf::hasKey()) {
-      server->send(200, "application/json", "{\"ok\":false}");
-      return;
-    }
     iohc_rf::DiscoveredDevice d{};
-    bool ok = iohc_rf::pairNewDevice(d);
-    if (ok && iohc_rf::saveDiscoveredDevices(&d, 1)) {
-      iohc_rf::reloadFromStore();
-      if (onStateChanged) onStateChanged();
-      char hex[8];
-      char resp[48];
-      snprintf(resp, sizeof(resp), "{\"ok\":true,\"dst\":\"%s\"}",
-               iohc_codec::toHexBuf(d.dst, 3, hex, sizeof(hex)));
-      server->send(200, "application/json", resp);
-    } else {
-      server->send(200, "application/json", "{\"ok\":false}");
+    auto result = iohc_rf::pairNewDevice(d);
+    if (result != iohc_rf::PairResult::Ok) return sendPairError(result);
+    savePairedMotor(d);
+  });
+
+  server->on("/api/motors/discover", HTTP_POST, []() {
+    iohc_rf::DiscoveredDevice found[iohc_rf::MAX_BLINDS];
+    uint8_t count = 0;
+    auto result = iohc_rf::scanCandidates(found, count);
+    if (result != iohc_rf::PairResult::Ok) return sendPairError(result);
+    String response = "{\"ok\":true,\"motors\":[";
+    for (uint8_t i = 0; i < count; ++i) {
+      const auto &d = found[i];
+      char hex[8], entry[80];
+      snprintf(entry, sizeof(entry), "%s{\"dst\":\"%s\",\"type\":%u,\"rssi\":%.0f,\"low_power\":%s}",
+               i ? "," : "", iohc_codec::toHexBuf(d.dst, 3, hex, sizeof(hex)), d.devType, d.rssi,
+               d.lowPower ? "true" : "false");
+      response += entry;
     }
+    response += "]}";
+    server->send(200, "application/json", response);
+  });
+
+  server->on("/api/motors/pair", HTTP_POST, []() {
+    String id = server->arg("dst");
+    uint8_t dst[3];
+    if (id.length() != 6 || !iohc_codec::parseHex(id.c_str(), dst, 3))
+      return sendPairError(iohc_rf::PairResult::Stale);
+    iohc_rf::DiscoveredDevice d{};
+    auto result = iohc_rf::pairCandidate(dst, d);
+    if (result != iohc_rf::PairResult::Ok) return sendPairError(result);
+    savePairedMotor(d);
   });
 
   server->on("/api/dev/save", HTTP_POST, []() {
     String dstHex = server->arg("dst");
     String lbl = server->arg("label");
-    int kindVal = server->arg("kind").toInt();
+    String kind = server->arg("kind");
+    String power = server->arg("low_power");
     dstHex.trim(); lbl.trim();
     uint8_t dst[3];
-    if (!iohc_codec::parseHex(dstHex.c_str(), dst, 3)) {
+    if (!iohc_codec::parseHex(dstHex.c_str(), dst, 3) ||
+        kind.length() != 1 || kind[0] < '0' || kind[0] > '4' ||
+        (server->hasArg("low_power") && power != "0" && power != "1")) {
       server->send(200, "application/json", "{\"ok\":false}");
       return;
     }
-    if (kindVal < 0 || kindVal > 2) kindVal = 0;
-    bool ok = iohc_store::upsertDevice(dst, lbl.c_str(), (iohc_store::CoverKind)kindVal);
+    int idx = iohc_store::findDevice(dst);
+    bool lowPower = server->hasArg("low_power") ? power == "1" : idx >= 0 && iohc_store::devices[idx].lowPower();
+    bool ok = iohc_store::upsertDevice(dst, lbl.c_str(), static_cast<iohc_store::CoverKind>(kind[0] - '0'), lowPower);
     iohc_rf::reloadFromStore();
     if (ok && onStateChanged) onStateChanged();
     server->send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");

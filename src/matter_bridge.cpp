@@ -173,6 +173,8 @@ static MatterWindowCovering::WindowCoveringType_t coverKindToMatterType(uint8_t 
   switch ((iohc_store::CoverKind)kind) {
     case iohc_store::CoverKind::ROLLER_LIFT:    return MatterWindowCovering::ROLLERSHADE;
     case iohc_store::CoverKind::EXTERIOR_SHADE: return MatterWindowCovering::ROLLERSHADE_EXTERIOR;
+    case iohc_store::CoverKind::HORIZONTAL_AWNING: return MatterWindowCovering::AWNING;
+    case iohc_store::CoverKind::CURTAIN_TRACK: return MatterWindowCovering::DRAPERY;
     case iohc_store::CoverKind::VENETIAN_TILT:
     default:                                    return MatterWindowCovering::BLIND_LIFT_AND_TILT;
   }

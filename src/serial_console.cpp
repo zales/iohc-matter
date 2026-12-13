@@ -81,8 +81,9 @@ static void printDevices() {
     const auto &b = snap[i];
     iohc_codec::toHexBuf(b.dst, 3, hex, sizeof(hex));
     iohc_codec::jsonEscapeBuf(b.label, escLbl, sizeof(escLbl));
-    Serial.printf("{\"idx\":%u,\"dst\":\"%s\",\"kind\":%u,\"label\":\"%s\",\"pos\":%d,\"tilt\":%d}",
-                  i, hex, b.kind, escLbl, b.pos, b.tilt);
+    Serial.printf("{\"idx\":%u,\"dst\":\"%s\",\"kind\":%u,\"label\":\"%s\",\"pos\":%d,\"tilt\":%d,"
+                  "\"low_power\":%s,\"battery\":%u}",
+                  i, hex, b.kind, escLbl, b.pos, b.tilt, b.lowPower ? "true" : "false", b.battery);
   }
   Serial.println("]}");
 }
@@ -195,11 +196,15 @@ static void handleSerialLine(char *rawLine) {
     }
     iohc_rf::DiscoveredDevice found[iohc_store::MAX_DEVICES];
     uint8_t n = 0;
-    bool ok = iohc_rf::scanPairedDevices(found, iohc_store::MAX_DEVICES, n) &&
-              iohc_rf::saveDiscoveredDevices(found, n);
+    auto result = iohc_rf::scanPairedDevices(found, iohc_store::MAX_DEVICES, n);
+    if (result == iohc_rf::PairResult::Ok && !iohc_rf::saveDiscoveredDevices(found, n))
+      result = iohc_rf::PairResult::SaveFailed;
     refreshConfiguredDevices();
-    Serial.printf("{\"ok\":%s,\"cmd\":\"scan\",\"found\":%u,\"total\":%u,\"reboot_required\":%s}\n",
-                  ok ? "true" : "false", n, iohc_store::deviceCount, (!appIsSetupMode() && n > 0) ? "true" : "false");
+    Serial.printf("{\"ok\":%s,\"cmd\":\"scan\",\"found\":%u,\"total\":%u,\"reboot_required\":%s",
+                  result == iohc_rf::PairResult::Ok ? "true" : "false", n, iohc_store::deviceCount,
+                  (!appIsSetupMode() && n > 0) ? "true" : "false");
+    if (result != iohc_rf::PairResult::Ok) Serial.printf(",\"err\":\"%s\"", iohc_rf::pairResultCode(result));
+    Serial.println("}");
     return;
   }
   if (strcmp(line, "pair") == 0) {
@@ -208,19 +213,17 @@ static void handleSerialLine(char *rawLine) {
       return;
     }
     iohc_rf::DiscoveredDevice d{};
-    bool ok = iohc_rf::pairNewDevice(d);
-    if (ok) {
-      if (!iohc_rf::saveDiscoveredDevices(&d, 1)) {
-        Serial.println("{\"ok\":false,\"cmd\":\"pair\",\"err\":\"device_save_failed\"}");
-        return;
-      }
+    auto result = iohc_rf::pairNewDevice(d);
+    if (result == iohc_rf::PairResult::Ok && !iohc_rf::saveDiscoveredDevices(&d, 1))
+      result = iohc_rf::PairResult::SaveFailed;
+    if (result == iohc_rf::PairResult::Ok) {
       refreshConfiguredDevices();
       char hex[8];
       iohc_codec::toHexBuf(d.dst, 3, hex, sizeof(hex));
-      Serial.printf("{\"ok\":true,\"cmd\":\"pair\",\"dst\":\"%s\",\"reboot_required\":%s}\n",
-                    hex, !appIsSetupMode() ? "true" : "false");
+      Serial.printf("{\"ok\":true,\"cmd\":\"pair\",\"dst\":\"%s\",\"config_warning\":%s,\"reboot_required\":%s}\n",
+                    hex, d.configWarning ? "true" : "false", !appIsSetupMode() ? "true" : "false");
     } else {
-      Serial.println("{\"ok\":false,\"cmd\":\"pair\",\"err\":\"no_device\"}");
+      Serial.printf("{\"ok\":false,\"cmd\":\"pair\",\"err\":\"%s\"}\n", iohc_rf::pairResultCode(result));
     }
     return;
   }
@@ -240,11 +243,10 @@ static void handleSerialLine(char *rawLine) {
     return;
   }
   if (strncmp(line, "add_dev ", 8) == 0) {
-    // Usage: add_dev <6hex> <tilt|lift|awning> <label...>
     char *rest = trimInPlace(line + 8);
     char *sp1 = strchr(rest, ' ');
     if (!sp1 || (sp1 - rest) != 6) {
-      Serial.println("{\"ok\":false,\"err\":\"usage: add_dev <6hex> <tilt|lift|awning> <label>\"}");
+      Serial.println("{\"ok\":false,\"err\":\"usage: add_dev <6hex> <tilt|lift|awning|horizontal|curtain> <label>\"}");
       return;
     }
     *sp1 = '\0';
@@ -267,10 +269,20 @@ static void handleSerialLine(char *rawLine) {
       kind = iohc_store::CoverKind::ROLLER_LIFT;
     } else if (strcmp(kindStr, "awning") == 0 || strcmp(kindStr, "exterior") == 0) {
       kind = iohc_store::CoverKind::EXTERIOR_SHADE;
+    } else if (strcmp(kindStr, "horizontal") == 0) {
+      kind = iohc_store::CoverKind::HORIZONTAL_AWNING;
+    } else if (strcmp(kindStr, "curtain") == 0) {
+      kind = iohc_store::CoverKind::CURTAIN_TRACK;
+    } else if (strcmp(kindStr, "tilt") != 0) {
+      Serial.println("{\"ok\":false,\"err\":\"invalid_kind\"}");
+      return;
     }
     uint8_t dst[3];
-    bool ok = iohc_codec::parseHex(dstHex, dst, 3) &&
-              iohc_store::upsertDevice(dst, lbl, kind);
+    bool ok = iohc_codec::parseHex(dstHex, dst, 3);
+    if (ok) {
+      int idx = iohc_store::findDevice(dst);
+      ok = iohc_store::upsertDevice(dst, lbl, kind, idx >= 0 && iohc_store::devices[idx].lowPower());
+    }
     if (ok) refreshConfiguredDevices();
     Serial.printf("{\"ok\":%s,\"cmd\":\"add_dev\",\"total\":%u,\"reboot_required\":%s}\n",
                   ok ? "true" : "false", iohc_store::deviceCount, (ok && !appIsSetupMode()) ? "true" : "false");

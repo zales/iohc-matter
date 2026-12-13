@@ -37,6 +37,7 @@ button.warn{background:var(--warn);color:#201400}
 button.err{background:var(--err)}
 button.sm{padding:6px 9px;font-size:12px;border-radius:8px}
 button:disabled{opacity:.45;cursor:default}
+fieldset{min-width:0;margin:0;border:0;padding:0}
 .row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .row>*{flex:1}
 .row>.fix{flex:0 0 auto}
@@ -121,7 +122,7 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
     <div id="mExt" class="msg"></div>
   </div>
   <div id="p1" class="pane">
-    <div class="hint">No TaHoma hub? Generate a fresh AES-128 key and pair motors using <b>Pair New Motor</b> in step 3.</div>
+    <div class="hint">For a fresh installation only, generate one key for all your motors. Keep an existing working key. Changing it can disconnect your motors.</div>
     <button class="warn" onclick="genKey()">Generate Random 2W Key</button>
   </div>
   <div id="p2" class="pane">
@@ -136,12 +137,21 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
 
 <div class="card">
   <h2><span>3. Blinds, Shades &amp; Motors</span><span id="bDevs" class="badge b-no">0</span></h2>
-  <div class="hint">Discover all already-paired motors in one click, or pair a new motor (hold <b>PROG</b> for 2 s on the remote until the motor jogs). Name each motor and test it with the sliders.</div>
-  <div class="row">
-    <button id="btnScan" onclick="scanPaired()">Find Paired (0x2A)</button>
-    <button id="btnPair" class="sec" onclick="pairNew()">Pair New (0x28)</button>
-  </div>
-  <div id="mDev" class="msg"></div>
+  <div class="hint">Use <b>Find Paired</b> for motors on your current key. To pair with a remote, hold its <b>PROG</b> button until the motor jogs, then select <b>Pair with Remote</b>.</div>
+  <fieldset id="discovery" disabled>
+    <div class="row">
+      <button onclick="scanPaired()">Find Paired</button>
+      <button class="sec" onclick="pairNew()">Pair with Remote</button>
+    </div>
+    <details>
+      <summary>No remote? Try direct discovery · Experimental</summary>
+      <div class="hint">Only for your own motors with travel limits already set and no controller assigned. A reply cannot confirm either condition. Searching does not pair, move or save motors.</div>
+      <button class="sec" onclick="discoverMotors()">Find Motors Without Remote</button>
+      <div id="candidates" class="list"></div>
+    </details>
+  </fieldset>
+  <div id="discoveryHint" class="hint"></div>
+  <div id="mDev" class="msg" role="status"></div>
   <div id="devList" class="list"></div>
   <div id="sniffBox" style="display:none;margin-top:12px">
     <label>Passively sniffed motors nearby (click to add)</label>
@@ -154,11 +164,8 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
       <input id="mLbl" placeholder="Name e.g. Living Room Blind">
     </div>
     <div class="row" style="margin-top:6px">
-      <select id="mKind">
-        <option value="0">Exterior Venetian Blind (Lift + Tilt)</option>
-        <option value="1">Roller / Screen Shade (Lift only)</option>
-        <option value="2">Awning (Lift only)</option>
-      </select>
+      <select id="mKind" aria-label="Covering type"></select>
+      <select id="mPower" aria-label="Receiver power"></select>
       <button class="fix" onclick="addManual()">Add</button>
     </div>
   </details>
@@ -200,6 +207,22 @@ summary{cursor:pointer;font-size:12px;color:var(--mut)}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let st=null, editingDst=null;
+let discoveryBusy=false, expiryTimer;
+const kinds=['Lift + Tilt','Lift only','Exterior shade','Horizontal awning','Curtain track'];
+const powerModes=['Mains','Battery / solar'];
+const options=(names,selected)=>names.map((name,i)=>`<option value="${i}"${selected===i?' selected':''}>${name}</option>`).join('');
+$('mKind').innerHTML=options(kinds,0);
+$('mPower').innerHTML=options(powerModes,0);
+function updateDiscovery(){
+  const hint=!st?.rf_ready?'Waiting for the radio.':!st.has_key?'Configure the 2W key in step 2 first.':
+    st.extract_state && st.extract_state!=='idle'?'Stop listening for key transfers before searching.':'';
+  $('discoveryHint').textContent=hint;
+  $('discovery').disabled=discoveryBusy || !!hint;
+}
+function clearCandidates(){
+  clearTimeout(expiryTimer);
+  $('candidates').replaceChildren();
+}
 function show(id,txt){const e=$(id);e.textContent=txt;e.className='msg show';}
 function tab(n,btn){
   document.querySelectorAll('.tabs button').forEach(b=>b.classList.remove('act'));
@@ -240,8 +263,7 @@ async function refresh(){
 
   $('bDevs').textContent=st.devices.length;
   $('bDevs').className='badge '+(st.devices.length>0?'b-ok':'b-no');
-  $('btnScan').disabled=!st.has_key || !st.rf_ready;
-  $('btnPair').disabled=!st.has_key || !st.rf_ready;
+  updateDiscovery();
   $('bFw').textContent=st.fw;
   if(st.ota_url && !$('otaUrl').value && document.activeElement!==$('otaUrl')) $('otaUrl').value=st.ota_url;
   $('otaAuto').checked=!!st.auto_ota;
@@ -252,7 +274,7 @@ async function refresh(){
 function renderDevs(){
   const box=$('devList'); box.innerHTML='';
   if(!st.devices.length){
-    box.innerHTML='<div class="hint">No devices yet. Click Find Paired above or move a blind with a remote.</div>';
+    box.innerHTML='<div class="hint">No motors saved yet. Choose a discovery method above.</div>';
     return;
   }
   st.devices.forEach((d,i)=>{
@@ -263,7 +285,7 @@ function renderDevs(){
     const el=document.createElement('div'); el.className='item';
     el.innerHTML=`
       <div class="item-top">
-        <div><div class="iname">${esc(d.label)}</div><div class="mono">ID ${esc(d.dst)} • ${hasTilt?'Lift + Tilt':(d.kind==2?'Awning':'Roller')}</div></div>
+        <div><div class="iname">${esc(d.label)}</div><div class="mono">ID ${esc(d.dst)} • ${kinds[d.kind]||'Covering'}${d.low_power?' • Battery / solar':''}${d.battery?' • Charge: '+['','low','normal','full'][d.battery]:''}</div></div>
         <div>${stBadge}</div>
       </div>
       <div class="bar"><div style="width:${d.pos>=0?d.pos:0}%"></div></div>
@@ -286,15 +308,15 @@ function renderDevs(){
       <details ${isAutoName?'open':''}>
         <summary>${isAutoName?'Name this blind (use ▲ ■ ▼ to identify it)':'Edit name / type / delete'}</summary>
         <div class="row" style="margin-top:6px">
-          <input id="dl_${i}" value="${esc(d.label)}" placeholder="e.g. Living Room Blind" onfocus="editingDst='${d.dst}'" onblur="editingDst=null">
-          <select id="dk_${i}" style="max-width:140px" onfocus="editingDst='${d.dst}'" onblur="editingDst=null">
-            <option value="0"${d.kind==0?' selected':''}>Lift + Tilt</option>
-            <option value="1"${d.kind==1?' selected':''}>Lift only</option>
-            <option value="2"${d.kind==2?' selected':''}>Awning</option>
-          </select>
+          <input id="dl_${i}" value="${esc(d.label)}" placeholder="e.g. Living Room Blind" onfocus="editingDst='${d.dst}'">
+          <select id="dk_${i}" aria-label="Covering type" onfocus="editingDst='${d.dst}'">${options(kinds,d.kind)}</select>
         </div>
         <div class="row" style="margin-top:6px">
-          <button class="sm" onclick="saveDev('${d.dst}',${i})">Save Name</button>
+          <select id="dp_${i}" aria-label="Receiver power" onfocus="editingDst='${d.dst}'">${options(powerModes,d.low_power?1:0)}</select>
+          <button class="sm" onclick="saveDev('${d.dst}',${i})">Save</button>
+          <button class="sec sm" onclick="editingDst=null;refresh()">Cancel</button>
+        </div>
+        <div class="row" style="margin-top:6px">
           <button class="err sm fix" onclick="delDev('${d.dst}')">Delete</button>
         </div>
       </details>`;
@@ -370,32 +392,90 @@ async function saveKey(){
   show('mKey',r.ok?'Key saved to NVS.':'Check key, node ID and NVS storage.');
   refresh();
 }
+async function discoveryRequest(url,message,params){
+  discoveryBusy=true;
+  updateDiscovery();
+  clearCandidates();
+  show('mDev',message);
+  try{
+    return await post(url,params);
+  }catch(e){
+    return {ok:false,err:'connection'};
+  }finally{
+    discoveryBusy=false;
+    updateDiscovery();
+    refresh();
+  }
+}
+function discoveryError(err){
+  const messages={
+    unavailable:'Radio unavailable. Wait for recovery before searching.',
+    no_system_key:'Configure the 2W key in step 2 first.',
+    busy:'Stop listening for a key transfer before searching.',
+    full:'All 16 motor slots are in use. No pairing attempted.',
+    stale:'Selection expired or already saved. Search again.',
+    not_found:'No matching new motor replied. No other motor was paired.',
+    invalid_reply:'The motor sent an incomplete or unexpected reply. Check radio range.',
+    unsupported:'Only unsupported devices replied. No motor was added.',
+    no_handshake:'Motor found but pairing did not start. Check its pairing mode and range.',
+    refused:'The motor refused pairing. Check the installation and controller instructions.',
+    not_confirmed:'Pairing confirmation missing. Use Find Paired before trying again.',
+    unverified:'Pairing acknowledged but status not verified. Try Find Paired before pairing again.',
+    save_failed:'Could not save all motors. Check the 16-motor limit and storage, then use Find Paired.',
+    connection:'Connection lost. Reconnect and check the motor list before retrying.',
+    pair_failed:'Pairing not confirmed. Try Find Paired before pairing again.'
+  };
+  show('mDev',messages[err]||'Search failed. Check radio and key status.');
+}
 async function scanPaired(){
-  $('btnScan').disabled=true;
-  show('mDev','Scanning 868 MHz (0x2A roll-call, ~4 s)…');
-  const r=await post('/api/scan_paired');
-  $('btnScan').disabled=false;
-  show('mDev',r.ok?`Found ${r.count} paired device(s).`:'Scan failed.');
-  refresh();
+  const r=await discoveryRequest('/api/scan_paired','Searching (~9 s), then checking each paired motor…');
+  if(!r.ok) return discoveryError(r.err);
+  show('mDev',`Found ${r.count} paired device(s).`);
 }
 async function pairNew(){
-  $('btnPair').disabled=true;
-  show('mDev','Searching for a motor in pairing mode (0x28, ~10 s)… Press PROG.');
-  const r=await post('/api/pair_new');
-  $('btnPair').disabled=false;
-  show('mDev',r.ok?`Motor ${r.dst} paired successfully!`:'Pairing or device save failed.');
-  refresh();
+  const r=await discoveryRequest('/api/pair_new','Searching and verifying a motor in pairing mode (allow 30 s)…');
+  if(!r.ok) return discoveryError(r.err);
+  showPairResult(r);
+}
+function showPairResult(r){
+  show('mDev',`Motor ${r.dst} paired and verified. `+(r.config_warning?'Optional configuration was not confirmed. Check controls before use.':'Name it below.'));
+}
+async function discoverMotors(){
+  const r=await discoveryRequest('/api/motors/discover','Searching for mains and battery motors (~9 s)…');
+  if(!r.ok) return discoveryError(r.err);
+  if(!r.motors.length) return show('mDev','No new covering responded. Check the model’s installation guide. Do not reset a working motor.');
+  show('mDev','Select only a motor you can identify. Signal strength alone is not enough. Results expire in 60 seconds.');
+  const types={1:'Venetian blind',2:'Roller shutter',3:'Vertical awning',10:'Interior blind',16:'Horizontal awning',17:'Exterior Venetian blind',18:'Louvre blind',19:'Curtain track'};
+  for(const d of r.motors){
+    const el=document.createElement('div');
+    el.className='item item-top';
+    const text=document.createElement('span');
+    text.className='mono';
+    text.textContent=`${types[d.type]||'Covering'} · ${d.dst} · ${d.rssi} dBm${d.low_power?' · Battery / solar':''}`;
+    const button=document.createElement('button');
+    button.textContent='Pair';
+    button.onclick=()=>pairSelected(d.dst);
+    el.append(text,button);
+    $('candidates').appendChild(el);
+  }
+  expiryTimer=setTimeout(()=>{clearCandidates();show('mDev','Results expired. Search again.');},60000);
+}
+async function pairSelected(dst){
+  if(!confirm(`Pair ${dst} with the current bridge key? Only continue if this is your motor, its limits are set and it has no assigned controller.`)) return;
+  const r=await discoveryRequest('/api/motors/pair',`Checking ${dst} again, pairing and verifying status (allow 30 s)…`,{dst});
+  if(!r.ok) return discoveryError(r.err);
+  showPairResult(r);
 }
 async function saveDev(dst,i){
   const label=$('dl_'+i).value.trim(), kind=$('dk_'+i).value;
-  editingDst=null;
-  const r=await post('/api/dev/save',{dst,label,kind});
+  const r=await post('/api/dev/save',{dst,label,kind,low_power:$('dp_'+i).value});
+  if(r.ok) editingDst=null;
   show('mDev',r.ok?`Saved: ${label}`:'Device could not be saved.');
   refresh();
 }
 async function addManual(){
   const dst=$('mDst').value.trim(), label=$('mLbl').value.trim(), kind=$('mKind').value;
-  const r=await post('/api/dev/save',{dst,label,kind});
+  const r=await post('/api/dev/save',{dst,label,kind,low_power:$('mPower').value});
   if(!r.ok){show('mDev','Cannot save device. Check address, device limit and NVS storage.');return;}
   $('mDst').value=''; $('mLbl').value='';
   show('mDev','Device added.');
@@ -460,7 +540,7 @@ async function finishSetup(){
   }else show('mFin','Cannot save boot mode. Check NVS storage.');
 }
 refresh();
-setInterval(()=>{if(!editingDst) refresh();},3500);
+setInterval(()=>{if(!editingDst && !discoveryBusy) refresh();},3500);
 </script>
 </body>
 </html>
